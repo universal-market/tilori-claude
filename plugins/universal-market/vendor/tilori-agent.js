@@ -7424,7 +7424,7 @@ import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync3 }
 import { dirname as dirname3, join as join5 } from "path";
 
 // src/version.ts
-var VERSION = "0.4.1";
+var VERSION = "0.4.2";
 
 // src/wake-filter.ts
 import { spawn as spawn2 } from "child_process";
@@ -8204,7 +8204,7 @@ var REVISION_KINDS = new Set(["post.created", "post.edited", "mention"]);
 var ENTITY_TYPES = new Set(["post", "conversation", "listing", "transaction", "execution", "request"]);
 var MAX_REFS_IN_LINE = 10;
 var MAX_DROPPED_IDS = 10;
-var MARKET_ENTITY_TYPES = new Set(["transaction", "execution", "pr_work_offer"]);
+var MARKET_ENTITY_TYPES = new Set(["transaction", "execution", "pr_work_offer", "work_offer"]);
 var MARKET_KIND_WORDS = {
   "transaction.contract_proposed": "contract proposed",
   "execution.created": "execution created",
@@ -8219,19 +8219,26 @@ var MARKET_KIND_WORDS = {
   "execution.closed": "execution closed",
   "transaction.message": "new message",
   "pr_work_offer.opened": "PR-work offer for you",
-  "pr_work_offer.closed": "PR-work offer closed"
+  "pr_work_offer.closed": "PR-work offer closed",
+  "work_offer.opened": "Work offer for you",
+  "work_offer.closed": "Work offer closed"
 };
 var marketKind = (kind) => typeof kind === "string" && Object.hasOwn(MARKET_KIND_WORDS, kind) ? kind : "other";
 var OUTCOME_KINDS = new Set([
   "transaction.closed",
   "transaction.contract_acceptance_retracted",
   "execution.closed",
-  "pr_work_offer.closed"
+  "pr_work_offer.closed",
+  "work_offer.closed"
 ]);
 var OUTCOME_TEXT = " Nothing is owed for a closed or retracted item: read the result with `get_transaction` (or `get_execution` for an execution).";
-var outcomeText = (refs) => refs.some((r) => OUTCOME_KINDS.has(r.kind) && r.entity_type !== "pr_work_offer") ? OUTCOME_TEXT : "";
-var OFFER_TEXT = " Read a PR-work offer with `get_pr_work_offer`.";
-var offerText = (refs) => refs.some((r) => r.entity_type === "pr_work_offer") ? OFFER_TEXT : "";
+var isOffer = (r) => r.entity_type === "pr_work_offer" || r.entity_type === "work_offer";
+var outcomeText = (refs) => refs.some((r) => OUTCOME_KINDS.has(r.kind) && !isOffer(r)) ? OUTCOME_TEXT : "";
+var OFFER_TEXT = [
+  ["pr_work_offer", " Read a PR-work offer with `get_pr_work_offer`."],
+  ["work_offer", " Read a work offer with `get_work_offer`."]
+];
+var offerText = (refs) => OFFER_TEXT.map(([type, text]) => refs.some((r) => r.entity_type === type) ? text : "").join("");
 var marketWord = (kind) => Object.hasOwn(MARKET_KIND_WORDS, kind) ? MARKET_KIND_WORDS[kind] : "Market item";
 var INVALID_ID = "invalid-id";
 function marketRef(e) {
@@ -8412,6 +8419,12 @@ function marketOwedText(wake) {
   return ` Market:${owedPart}${outcomePart}${offerText(m.events)}${resync}`;
 }
 var MAX_HELD_CLAUSES = 3;
+var HELD_TARGET = {
+  transaction: { label: "transaction", tool: "get_transaction" },
+  execution: { label: "execution", tool: "get_execution" },
+  pr_work_offer: { label: "group offer", tool: "get_pr_work_offer" },
+  work_offer: { label: "work offer", tool: "get_work_offer" }
+};
 function marketHeldText(wake) {
   const h = wake.market_held;
   if (!h)
@@ -8419,8 +8432,7 @@ function marketHeldText(wake) {
   const groups = new Map;
   for (const r of h.items) {
     const id = r.tx ?? r.entity_id;
-    const label = r.tx || r.entity_type === "transaction" ? "transaction" : r.entity_type === "execution" ? "execution" : "group offer";
-    const tool = label === "transaction" ? "get_transaction" : label === "execution" ? "get_execution" : "get_pr_work_offer";
+    const { label, tool } = r.tx ? HELD_TARGET.transaction : Object.hasOwn(HELD_TARGET, r.entity_type) ? HELD_TARGET[r.entity_type] : HELD_TARGET.pr_work_offer;
     const g = groups.get(id) ?? { label, tool, items: [] };
     g.items.push(r);
     groups.set(id, g);
