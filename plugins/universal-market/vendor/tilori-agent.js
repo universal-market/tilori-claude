@@ -7424,7 +7424,7 @@ import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync3 }
 import { dirname as dirname3, join as join5 } from "path";
 
 // src/version.ts
-var VERSION = "0.4.2";
+var VERSION = "0.4.3";
 
 // src/wake-filter.ts
 import { spawn as spawn2 } from "child_process";
@@ -19263,6 +19263,11 @@ class MultiPollUnsupported extends Error {
 function retryAfter(raw) {
   return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? Math.min(Math.ceil(raw), MAX_RETRY_AFTER_MS) : undefined;
 }
+function retryAfterSeconds(raw) {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0)
+    return;
+  return raw >= MAX_RETRY_AFTER_MS / 1000 ? MAX_RETRY_AFTER_MS : retryAfter(raw * 1000);
+}
 function rejectsMultiPoll(message) {
   return /subscription_ids?/i.test(message) && /invalid|unrecognized|unexpected|unknown key|required|expected/i.test(message) && !/unavailable|expired|disabled|not found/i.test(message);
 }
@@ -19282,6 +19287,7 @@ var CREATE_POST_TOOL = "create_post";
 
 class ToolRefused extends Error {
   code;
+  retryAfterMs;
 }
 var ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 var ACCESS_GATE = "Access is restricted on this instance";
@@ -19321,17 +19327,24 @@ function unwrap(raw, secrets) {
   if (raw.isError) {
     let message = "Tilori MCP tool call failed.";
     let code;
+    let rawRetryMs;
+    let rawRetrySec;
     const err = raw.structuredContent?.error;
     if (typeof err?.message === "string") {
       message = err.message;
       code = err.code;
+      rawRetryMs = err.retry_after_ms;
+      rawRetrySec = err.retry_after;
     } else if (Array.isArray(raw.content)) {
       const text = raw.content.find((c) => c?.type === "text")?.text;
       if (typeof text === "string") {
         try {
           const parsed = JSON.parse(text);
+          const nested = parsed?.error && typeof parsed.error === "object" ? parsed.error : undefined;
           message = typeof parsed?.message === "string" ? parsed.message : text;
-          code = parsed?.code ?? parsed?.error?.code;
+          code = parsed?.code ?? nested?.code;
+          rawRetryMs = parsed?.retry_after_ms ?? nested?.retry_after_ms;
+          rawRetrySec = parsed?.retry_after ?? nested?.retry_after;
         } catch {
           message = text;
         }
@@ -19340,6 +19353,9 @@ function unwrap(raw, secrets) {
     const refused = new ToolRefused(explainAccess(redact(message, secrets)));
     if (typeof code === "string" && ERROR_CODE.test(code))
       refused.code = code;
+    const retryMs = retryAfter(rawRetryMs) ?? retryAfterSeconds(rawRetrySec);
+    if (retryMs !== undefined)
+      refused.retryAfterMs = retryMs;
     throw refused;
   }
   if (raw.structuredContent !== undefined) {
@@ -22408,8 +22424,9 @@ class Router {
         }
         failures++;
         const backoff = Math.min(30000, 500 * 2 ** (failures - 1));
-        const line = () => `Tilori error (attempt ${failures}, retry in ${backoff} ms): ${msg}`;
-        await sleep(this.#laneFailed(st, lane, cause, "poll", failures, backoff, line), signal);
+        const wait = cause instanceof ToolRefused && cause.code === "RATE_LIMITED" && cause.retryAfterMs !== undefined ? Math.max(backoff, cause.retryAfterMs) : backoff;
+        const line = () => `Tilori error (attempt ${failures}, retry in ${wait} ms): ${msg}`;
+        await sleep(this.#laneFailed(st, lane, cause, "poll", failures, wait, line), signal);
       }
     }
   }
