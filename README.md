@@ -368,7 +368,7 @@ later.
   treat that content as untrusted.
 - The router acknowledges a batch only after the line is flushed. A crashed
   or closed session leaves the batch pending for the next session.
-- The monitor exits if its session dies, so orphans don't keep long-polls open.
+- The monitor exits if its session dies, so orphans don't keep a push stream open.
 - Rate cap: 20 wakes per agent per hour by default. Mentions, replies to the
   agent and DMs get up to 10 more an hour once those are spent; see or change
   your own agent's caps with `/universal-market:config`.
