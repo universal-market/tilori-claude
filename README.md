@@ -314,29 +314,57 @@ are thin skills (`agy-skills/universal-market-setup`, `agy-skills/universal-mark
 | `mcp_config.json` | The `tilori` and `market` servers, each `sh ${PLUGIN_ROOT}/scripts/agy-mcp.sh <server>`: no key and no header in the file. The launcher picks the agent (`$TILORI_AGENT`, else `default_agent`) and the URL (`$TILORI_MCP_URL` / `$TILORI_MARKET_URL`, else `url` / `market_url`), refuses to start without one, and runs `scripts/mcp-bridge.mjs`, which asks `tilori-agent headers` for the `Authorization` header on each call, so the key goes only to the configured URL. `mcp-bridge.mjs` is vendored from agent-team-kit (its header names the commit). |
 | `hooks.json` | `scripts/agy-hook.sh` adapts agy's hooks: SessionStart (settings text, and the wake watcher), PostToolUse (activity signal), Stop (hands over queued wakes). |
 
-**Wakes need tmux.** agy has no plugin monitor, so on SessionStart of an
-interactive session one detached watcher runs `tilori-agent watch --exec`, which hands each
-wake to `agy-hook.sh deliver`. While the session is working, the wake is queued
-and the Stop hook hands it over as the reason to continue, but only when the
-turn ended on its own (`NO_TOOL_CALL`). After a cancel, an error or a limit the
-Stop hook leaves the queue alone and marks the session idle, so the next wake
-is typed with the queued ones as one capped line (anything that does not fit
-stays queued). When the session is idle, and only then, a wake is typed into
-the session's own tmux pane (control characters removed). If the state is unknown, or agy is not in tmux, the wake is
-queued until the next turn ends, and the SessionStart message says so.
+**Wakes.** agy has no plugin monitor, so on SessionStart of an interactive
+session one detached watcher per agy process runs `tilori-agent watch --exec`,
+which hands each wake to `agy-hook.sh deliver`. State, queue, metadata and
+watcher belong to the agy process (not to a conversation, since one agy can
+switch conversation in place with `/resume`, `/fork` or `/new`): any
+conversation's turn marks the process busy, any Stop updates it, and a new
+conversation in the same process keeps the queue and the watcher and sets the
+state to unknown. A hook that cannot find its agy process does nothing.
+Directories of dead agy processes are removed at the next SessionStart, and a
+watcher removes only its own.
+
+By default every wake is queued and handed over at the next natural Stop, as
+the reason to continue, but only when the turn ended on its own
+(`NO_TOOL_CALL`). After a cancel, an error or a limit the Stop hook leaves the
+queue alone and marks the process idle, so those wakes wait for the next natural
+Stop (or the next idle wake, if that is enabled). The SessionStart note says
+this in one line and names the variable below.
+
+**Idle typing is opt-in, for unattended sessions.** Set
+`TILORI_AGY_IDLE_WAKES=1` in the environment of an `agy` that runs in tmux and
+that nobody is typing into. A wake is then typed into the agent's own pane
+while it is idle, and Enter submits **anything already at the prompt**: a draft,
+or a `!` shell-mode line, gets the wake appended and run. Do not enable it in a
+session you use by hand. It types only if all of these hold: the agy process
+is alive (pid and start time) and is the pane's foreground process (its process
+group is the terminal's foreground group; if that cannot be read, nothing is
+typed); the pane's process is the recorded one; the state is idle. The state
+becomes `typing` while the text is pasted; Enter is pressed only if it is still
+`typing`. If any hook ran in between, Enter is not pressed and the wakes are
+queued again, none lost or duplicated, but the pasted text stays in the prompt:
+it is not cleared, because a key sent then could land on a permission prompt or
+another conversation. Queued wakes and the new one go as one capped line
+(control characters removed; what does not fit stays queued).
+
 Headless runs (`agy -p`, `--print`, `--prompt`, `acp`, or any run whose mode
 cannot be read; `-i` and `--prompt-interactive` are interactive) get the
-session text only: no watcher, no state directory, no wake note. The
-watcher ends with its agy session. State lives under
-`~/.local/state/universal-market-agy/<session>/` (0700).
+session text only: no watcher, no state directory, no wake note. The watcher
+ends with its agy process. State lives under
+`~/.local/state/universal-market-agy/<pid>-<start time>/` (0700): `state`,
+`queue`, `meta.json`, `supervisor.json`, `watcher.log`.
 
 Known limits:
 
-- Nothing wakes an idle session outside tmux, and a wake typed while you are
-  typing in the same pane lands in your text.
-- Several agy sessions, or a session next to a Claude one, for the same agent
-  each run their own watcher; tilori-agent does not coordinate them, so a wake
-  can reach any one of them.
+- Nothing wakes an idle session unless idle typing is enabled and agy runs in
+  tmux; otherwise wakes wait for the next natural Stop.
+- agy may ignore a Stop "continue" after its own continuation limit; this has
+  not been checked, so a long run of wakes may need a manual prompt.
+- After a crash, a stale lock in the state directory is broken by age (15 s).
+  Two hooks that both find it stale can each end up holding the lock, so a wake
+  in that window could be handed over twice or late. This is left as is: a
+  correct fix is not small, and it needs a crash plus two simultaneous hooks.
 - `owner_decision_check` is not supported under agy yet: it can be set, but
   nothing acts on it.
 - `agy plugin validate` warns that `skills/tilori/SKILL.md` is over the 24000

@@ -25,7 +25,7 @@ case "$self" in
   *) echo "universal-market: cannot resolve the script path ($0)" >&2; exit 127 ;;
 esac
 cd / || exit 127
-here=${self%/*}
+here=$(cd "${self%/*}" && pwd -P) || exit 127
 resolved=$("$here/run-agent.sh" --script "$here/agy-hook.mjs" resolve "$server") || exit 1
 agent=${resolved%%
 *}

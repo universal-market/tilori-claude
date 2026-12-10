@@ -53,7 +53,8 @@ if [ "${1:-}" = "--script" ]; then
 else
   # agy-mcp.sh points the bridge at this script via TILORI_AGENT_BIN; do not
   # let that send us back into ourselves.
-  [ "${TILORI_AGENT_BIN:-}" = "$here/run-agent.sh" ] && unset TILORI_AGENT_BIN
+  # (-ef: the same file through any symlink)
+  [ -n "${TILORI_AGENT_BIN:-}" ] && [ "$TILORI_AGENT_BIN" -ef "$here/run-agent.sh" ] && unset TILORI_AGENT_BIN
   bin=$("$here/find-agent.sh") || exit 127
 fi
 

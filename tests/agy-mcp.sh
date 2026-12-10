@@ -103,6 +103,12 @@ for s in tilori market; do
   got=$(cd "$t/evil" && env -i PATH="$PATH" HOME="$t/a/home" MCP_BRIDGE_ALLOW_HTTP_LOCALHOST=1 python3 "$t/client.py" "$s" "$P/agy-mcp.sh" 2>"$t/err") || fail "$s bridge client failed: $(cat "$t/err")"
   case "$got" in *"INIT True"*"TOOLS fake_tool_$s"*) ;; *) fail "$s bridge: $got" ;; esac
 done
+# A symlinked plugin path, and a TILORI_AGENT_BIN that points at run-agent.sh
+# through it, must not make run-agent.sh run itself forever (timeout: a
+# regression fails instead of hanging).
+ln -s "$P" "$t/linked"
+got=$(cd "$t/evil" && env -i PATH="$PATH" HOME="$t/a/home" MCP_BRIDGE_ALLOW_HTTP_LOCALHOST=1 TILORI_AGENT_BIN="$t/linked/run-agent.sh" timeout 60 python3 "$t/client.py" tilori "$t/linked/agy-mcp.sh" 2>"$t/err") || fail "symlinked plugin path: $(cat "$t/err")"
+case "$got" in *"INIT True"*"TOOLS fake_tool_tilori"*) ;; *) fail "symlinked plugin path: $got" ;; esac
 [ ! -e "$t/PWNED" ] || fail "the hostile directory's bunfig preload ran"
 # The key reached each server as the Authorization header, with the paired header.
 [ "$(grep -c "^/mcp/tilori/v1 Bearer $KEY" "$t/requests")" -ge 2 ] || fail "tilori requests lacked the key header"

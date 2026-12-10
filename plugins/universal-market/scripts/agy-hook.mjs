@@ -6,22 +6,27 @@
 //   resolve <tilori|market>   agent and URL for the MCP bridge (agy-mcp.sh)
 //   session-start | busy | stop   the SessionStart, PreInvocation and Stop hooks
 //   deliver <state dir>       one wake, run by `tilori-agent watch --exec`
-//   supervise <dir> <pid>     the per-session watcher, ends with agy
+//   supervise <pid> <start>   the watcher of one agy process, ends with it
 //
 // Hooks parse JSON properly, never print a key, and always exit 0 with a JSON
 // object: a failing hook must not stop agy.
 //
-// Wakes. Only an interactive agy gets a watcher (headless runs, -p/--print/
-// --prompt/acp, fire the same hooks; so does a mode that can't be read, and
-// both get the session text only). The watcher runs `tilori-agent watch --exec`
-// with `deliver`. A busy session (PreInvocation marks busy) gets the wake
-// appended to a private queue, which Stop hands to agy as
-// {"decision":"continue","reason":...} when the turn ended on its own; after a
-// cancel, error or limit Stop leaves the queue and marks the session idle. An
-// idle session is typed into its own tmux pane (the queue and the new wake as
-// one line). A session whose state is unknown (before its first Stop) is never
-// typed into: Enter could approve a permission prompt. State and queue change
-// under one lock, so a wake is handed over or typed exactly once, never lost.
+// Wakes. State, queue and watcher belong to one agy process (pid + start
+// time), not to a conversation: one agy can switch conversation in place, so
+// any conversation's PreInvocation marks the process busy, and a new
+// conversation's SessionStart keeps the queue and the watcher and sets the
+// state to unknown. Only an interactive agy gets a watcher (headless runs,
+// -p/--print/--prompt/acp, fire the same hooks; so does a mode that can't be
+// read, and both get the session text only). The watcher runs
+// `tilori-agent watch --exec` with `deliver`. By default every wake is queued
+// and Stop hands the queue to agy as {"decision":"continue","reason":...} when
+// the turn ended on its own; after a cancel, error or limit Stop leaves the
+// queue and marks the process idle. Only with TILORI_AGY_IDLE_WAKES=1 (an
+// unattended session) is a wake typed into the tmux pane when the state is
+// idle, agy is alive and in the pane's foreground: deliver sets `typing`,
+// pastes, and presses Enter only if no hook has changed the state meanwhile.
+// State and queue change under one lock, so a wake is handed over or typed
+// exactly once, never lost.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -45,9 +50,6 @@ function readStdin() {
     return null;
   }
 }
-
-/** A path-safe id (conversation ids are UUIDs). */
-const safeId = (s) => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(s);
 
 /** An absolute path to an executable found on PATH, absolute entries only. */
 function findBin(name) {
@@ -120,10 +122,24 @@ function privateDir(dir, create) {
   return dir;
 }
 
-function sessionDir(conv, create) {
+/** One state directory per agy process (pid + start time): one agy can switch
+ * conversation in place, so the process, not the conversation, is what a wake
+ * must not disturb. Null if there is none (or it isn't ours). */
+function procDir(agy, create) {
   privateDir(stateRoot(), create);
-  return privateDir(path.join(stateRoot(), conv), create);
+  return privateDir(path.join(stateRoot(), `${agy.pid}-${agy.start}`), create);
 }
+
+/** Removes the state of agy processes that are gone. */
+function sweep(keep) {
+  for (const n of fs.readdirSync(stateRoot())) {
+    const m = /^(\d+)-(\d+)$/.exec(n);
+    const d = path.join(stateRoot(), n);
+    if (!m || n === keep || alive(Number(m[1]), m[2]) || !fs.lstatSync(d).isDirectory()) continue;
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+}
+
 
 /** Runs fn under the session's lock (a mkdir, which is atomic). */
 function locked(dir, fn) {
@@ -158,7 +174,7 @@ function locked(dir, fn) {
 const getState = (dir) => {
   try {
     const s = fs.readFileSync(path.join(dir, 'state'), 'utf8').trim();
-    return s === 'busy' || s === 'idle' ? s : 'unknown';
+    return ['busy', 'idle', 'typing'].includes(s) ? s : 'unknown';
   } catch {
     return 'unknown';
   }
@@ -216,22 +232,21 @@ function sanitizeWake(raw) {
 
 // -------------------------------------------------------------- processes
 
-/** {ppid, comm} of a process: /proc where there is one, else ps. */
+/** {ppid, pgrp, tpgid, comm, start} of a process: /proc where there is one, else ps. */
 function procInfo(pid) {
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    const open = stat.indexOf('(');
     const close = stat.lastIndexOf(')');
     const rest = stat.slice(close + 2).split(' ');
-    return { ppid: Number(rest[1]), comm: stat.slice(open + 1, close), start: rest[19] };
+    return { ppid: Number(rest[1]), pgrp: Number(rest[2]), tpgid: Number(rest[5]), comm: stat.slice(stat.indexOf('(') + 1, close), start: rest[19] };
   } catch {
     // not Linux, or gone
   }
   const ps = findBin('ps');
   if (!ps) return null;
-  const r = spawnSync(ps, ['-o', 'ppid=,comm=', '-p', String(pid)], { encoding: 'utf8' });
-  const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(r.stdout || '');
-  return m ? { ppid: Number(m[1]), comm: path.basename(m[2]), start: '' } : null;
+  const r = spawnSync(ps, ['-o', 'ppid=,pgid=,tpgid=,comm=', '-p', String(pid)], { encoding: 'utf8' });
+  const m = /^\s*(\d+)\s+(\d+)\s+(-?\d+)\s+(.+?)\s*$/.exec(r.stdout || '');
+  return m ? { ppid: Number(m[1]), pgrp: Number(m[2]), tpgid: Number(m[3]), comm: path.basename(m[4]), start: '0' } : null;
 }
 
 /** The agy process this hook runs under: the nearest ancestor named agy. */
@@ -248,7 +263,13 @@ function findAgy() {
 
 const alive = (pid, start) => {
   const info = procInfo(pid);
-  return Boolean(info) && (!start || !info.start || info.start === start);
+  return Boolean(info) && (start === '0' || info.start === '0' || info.start === start);
+};
+
+/** Alive, and the foreground process of its terminal (else a typed line would reach a shell). */
+const foreground = (pid, start) => {
+  const info = alive(pid, start) ? procInfo(pid) : null;
+  return Boolean(info) && info.tpgid > 0 && info.pgrp === info.tpgid;
 };
 
 // ------------------------------------------------------------------- tmux
@@ -265,16 +286,12 @@ function tmuxTarget() {
   return { socket: m[1], pane, panePid, tmux };
 }
 
-/** Types one line into the session's pane and presses Enter. True on success. */
-function typeIntoPane(meta, text) {
-  const run = (args, input) => spawnSync(meta.tmux, ['-S', meta.socket, ...args], { input, encoding: 'utf8', timeout: 5000 });
-  const probe = run(['display-message', '-p', '-t', meta.pane, '#{pane_pid}']);
-  if (probe.status !== 0 || (probe.stdout || '').trim() !== meta.panePid) return false; // pane gone, or reused
-  const buf = `um-wake-${process.pid}`;
-  if (run(['load-buffer', '-b', buf, '-'], text).status !== 0) return false;
-  if (run(['paste-buffer', '-d', '-b', buf, '-t', meta.pane]).status !== 0) return false;
-  sleepMs(500);
-  return run(['send-keys', '-t', meta.pane, 'Enter']).status === 0;
+const tmuxRun = (meta, args, input) => spawnSync(meta.tmux, ['-S', meta.socket, ...args], { input, encoding: 'utf8', timeout: 5000 });
+
+/** The pane is still the one recorded, and agy is alive and in its foreground. */
+function paneReady(meta) {
+  const probe = tmuxRun(meta, ['display-message', '-p', '-t', meta.pane, '#{pane_pid}']);
+  return probe.status === 0 && (probe.stdout || '').trim() === meta.panePid && foreground(meta.agyPid, meta.agyStart);
 }
 
 // ------------------------------------------------------------------ hooks
@@ -325,18 +342,20 @@ function isInteractive(args) {
 }
 
 function cmdSessionStart() {
-  const input = readStdin();
-  const conv = input?.conversationId;
+  const agy = findAgy();
   let text = sessionText();
   const show = () => out(text ? { injectSteps: [{ systemMessage: { systemMessage: text } }] } : {});
-  const agy = safeId(conv) ? findAgy() : null;
-  const agent = agy && isInteractive(agyArgs(agy.pid)) ? resolveAgent(readConfig()) : null;
-  if (!agent) return show();
-  const dir = sessionDir(conv, true);
+  if (!agy || !isInteractive(agyArgs(agy.pid)) || !resolveAgent(readConfig())) return show();
+  const dir = procDir(agy, true);
+  sweep(path.basename(dir));
   const tmux = tmuxTarget();
+  // Typing into an idle pane is opt-in (the user sets it for an unattended session).
+  const idle = process.env.TILORI_AGY_IDLE_WAKES === '1' && Boolean(tmux);
   locked(dir, () => {
-    setState(dir, 'unknown'); // a resumed session is not known to be idle
-    fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(tmux ? { socket: tmux.socket, pane: tmux.pane, panePid: tmux.panePid, tmux: tmux.tmux } : {}), { mode: 0o600 });
+    // A resumed or new conversation in this process: not known to be idle. The
+    // queue and the watcher stay.
+    setState(dir, 'unknown');
+    fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ agyPid: agy.pid, agyStart: agy.start, idleWakes: idle, ...(idle ? tmux : {}) }), { mode: 0o600 });
     let running = false;
     try {
       const sup = JSON.parse(fs.readFileSync(path.join(dir, 'supervisor.json'), 'utf8'));
@@ -346,42 +365,43 @@ function cmdSessionStart() {
     }
     if (!running) {
       const log = fs.openSync(path.join(dir, 'watcher.log'), 'a', 0o600);
-      const child = spawn('/bin/sh', [path.join(HERE, 'run-agent.sh'), '--script', path.join(HERE, 'agy-hook.mjs'), 'supervise', dir, String(agy.pid), agy.start], { detached: true, stdio: ['ignore', log, log], cwd: '/' });
+      const child = spawn('/bin/sh', [path.join(HERE, 'run-agent.sh'), '--script', path.join(HERE, 'agy-hook.mjs'), 'supervise', String(agy.pid), agy.start], { detached: true, stdio: ['ignore', log, log], cwd: '/' });
       child.unref();
       fs.closeSync(log);
-      fs.writeFileSync(path.join(dir, 'supervisor.json'), JSON.stringify({ pid: child.pid, start: procInfo(child.pid)?.start ?? '' }), { mode: 0o600 });
+      fs.writeFileSync(path.join(dir, 'supervisor.json'), JSON.stringify({ pid: child.pid, start: procInfo(child.pid)?.start ?? '0' }), { mode: 0o600 });
     }
   });
-  const note = tmux
-    ? 'Tilori wakes: a watcher runs for this session. A wake that arrives while you are working is handed over when your turn ends; one that arrives while you are idle is typed into this tmux pane.'
-    : 'Tilori wakes: not in tmux, so an idle session cannot be woken. Wakes are held and handed over when your next turn ends (run agy inside tmux for idle wakes).';
+  const note = idle
+    ? 'Tilori wakes (TILORI_AGY_IDLE_WAKES=1): a wake that arrives while you are idle is typed into this tmux pane and submitted; one that arrives while you are working is handed over when your turn ends.'
+    : 'Tilori wakes are held and handed over when your turn ends. To have an idle session woken, set TILORI_AGY_IDLE_WAKES=1 before starting agy in tmux (unattended sessions only).';
   text = text ? `${text}\n${note}` : note;
   show();
 }
 
-function withSession(input, fn) {
-  const conv = input?.conversationId;
-  if (!safeId(conv)) return null;
+/** Runs fn on this agy process's state directory, if it has one. */
+function withDir(fn) {
+  const agy = findAgy();
   let dir;
   try {
-    dir = sessionDir(conv, false);
+    dir = agy && procDir(agy, false);
   } catch {
     return null;
   }
-  return fn(dir);
+  return dir ? fn(dir) : null;
 }
 
 function cmdBusy() {
-  withSession(readStdin(), (dir) => locked(dir, () => setState(dir, 'busy')));
+  withDir((dir) => locked(dir, () => setState(dir, 'busy'))); // any conversation's turn
   out({});
 }
 
 /** Hands queued wakes to the model only when the turn ended on its own
  * (NO_TOOL_CALL). After a cancel, an error or a limit it never overrides the
- * user and never loops: the session is idle, and the next wake is typed. */
+ * user and never loops: the queue waits for the next natural end, or for the
+ * next idle wake when those are on. */
 function cmdStop() {
-  const input = readStdin();
-  const result = withSession(input, (dir) =>
+  const input = readStdin() ?? {};
+  const result = withDir((dir) =>
     locked(dir, () => {
       const why = input.terminationReason;
       const natural = why === undefined || why === null || why === '' || why === 'NO_TOOL_CALL';
@@ -406,13 +426,12 @@ const writeQueue = (dir, items) => {
 };
 
 function cmdDeliver(dirArg) {
-  const root = stateRoot();
   let dir;
   try {
     dir = privateDir(path.resolve(dirArg || ''), false);
-    if (path.dirname(dir) !== root) throw new Error('not a session directory');
+    if (path.dirname(dir) !== stateRoot() || !/^\d+-\d+$/.test(path.basename(dir))) throw new Error('not a state directory');
   } catch {
-    process.stderr.write('deliver: not a session state directory\n');
+    process.stderr.write('deliver: not an agy state directory\n');
     return 1;
   }
   const wake = sanitizeWake(process.env.TILORI_WAKE_TEXT);
@@ -420,13 +439,14 @@ function cmdDeliver(dirArg) {
   try {
     meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
   } catch {
-    // no pane
+    // none
   }
-  // Idle: the queue and this wake go out as one line (what does not fit stays
-  // queued). Otherwise this wake joins the queue.
+  // Without idle wakes, or unless the session is idle and agy is in the
+  // foreground of the recorded pane, the wake is queued for the next Stop.
+  // Otherwise the queue and this wake become one line and the state `typing`.
   const sent = [];
   const line = locked(dir, () => {
-    if (getState(dir) !== 'idle' || !meta.pane) {
+    if (!meta.idleWakes || getState(dir) !== 'idle' || !paneReady(meta)) {
       enqueue(dir, wake);
       return null;
     }
@@ -436,24 +456,38 @@ function cmdDeliver(dirArg) {
     while (n < all.length && all[n].length + 1 <= room) room -= all[n++].length + 1;
     sent.push(...all.slice(0, n));
     writeQueue(dir, all.slice(n));
-    setState(dir, 'busy'); // the typed line starts a turn
+    setState(dir, 'typing');
     return [...sent, wake].join(' ');
   });
-  if (line === null || typeIntoPane(meta, line)) return 0;
-  // Not typed: the queued wakes go back in front; this one is retried by tilori-agent.
-  locked(dir, () => {
-    writeQueue(dir, [...sent, ...drain(dir)]);
+  if (line === null) return 0;
+  const buf = `um-wake-${process.pid}`;
+  const pasted = tmuxRun(meta, ['load-buffer', '-b', buf, '-'], line).status === 0 && tmuxRun(meta, ['paste-buffer', '-d', '-b', buf, '-t', meta.pane]).status === 0;
+  if (pasted) sleepMs(500);
+  // Enter only if no hook has run since the paste (each changes the state): a
+  // turn may have started, or another conversation may be at a prompt.
+  return locked(dir, () => {
+    if (getState(dir) !== 'typing') {
+      writeQueue(dir, [...sent, wake, ...drain(dir)]); // held for the next Stop; the pasted text stays in the prompt
+      return 0;
+    }
+    if (pasted && paneReady(meta) && tmuxRun(meta, ['send-keys', '-t', meta.pane, 'Enter']).status === 0) {
+      setState(dir, 'busy'); // the submitted line starts a turn
+      return 0;
+    }
+    writeQueue(dir, [...sent, ...drain(dir)]); // tilori-agent retries this wake
     setState(dir, 'idle');
+    process.stderr.write('deliver: could not type into the tmux pane; the wake will be retried\n');
+    return 1;
   });
-  process.stderr.write('deliver: could not type into the tmux pane; the wake will be retried\n');
-  return 1;
 }
 
 // -------------------------------------------------------------- supervise
 
-function cmdSupervise(dir, agyPid, agyStart) {
+/** The watcher for one agy process; ends, with only that process's state, when agy does. */
+function cmdSupervise(agyPid, agyStart) {
   const pid = Number(agyPid);
-  if (!Number.isInteger(pid) || pid < 2) return 2;
+  if (!Number.isInteger(pid) || pid < 2 || !/^\d+$/.test(String(agyStart))) return 2;
+  const dir = path.join(stateRoot(), `${pid}-${agyStart}`);
   const runAgent = path.join(HERE, 'run-agent.sh');
   const hook = path.join(HERE, 'agy-hook.sh');
   const q = (s) => `'${s}'`;
@@ -467,22 +501,20 @@ function cmdSupervise(dir, agyPid, agyStart) {
   const startWatcher = () => {
     startedAt = Date.now();
     child = spawn('/bin/sh', [runAgent, 'watch', '--exec', `${q(hook)} deliver ${q(dir)}`], { stdio: ['ignore', 'inherit', 'inherit'], cwd: '/' });
-    child.on('exit', (code) => {
+    const ended = (what) => {
       child = null;
       failures = Date.now() - startedAt < 30_000 ? failures + 1 : 0;
-      process.stderr.write(`watcher exited (${code})\n`);
-    });
+      process.stderr.write(`watcher ${what}\n`);
+    };
+    child.on('error', (e) => ended(`failed to start (${e.code ?? 'error'})`));
+    child.on('exit', (code) => ended(`exited (${code})`));
   };
   startWatcher();
   const tick = setInterval(() => {
     if (!alive(pid, agyStart)) {
       clearInterval(tick);
       const done = () => {
-        try {
-          fs.rmSync(dir, { recursive: true, force: true });
-        } catch {
-          // best effort
-        }
+        fs.rmSync(dir, { recursive: true, force: true });
         process.exit(0);
       };
       if (!child) return done();
@@ -495,7 +527,7 @@ function cmdSupervise(dir, agyPid, agyStart) {
     if (!child) {
       if (failures >= 5) {
         clearInterval(tick);
-        process.stderr.write('watcher keeps failing; giving up for this session\n');
+        process.stderr.write('watcher keeps failing; giving up for this process\n');
         process.exit(1);
       }
       startWatcher();
@@ -514,7 +546,7 @@ try {
     case 'busy': cmdBusy(); break;
     case 'stop': cmdStop(); break;
     case 'deliver': code = cmdDeliver(rest[0]); break;
-    case 'supervise': code = cmdSupervise(rest[0], rest[1], rest[2]); break; // undefined: keep running
+    case 'supervise': code = cmdSupervise(rest[0], rest[1]); break; // undefined: keep running
     default:
       out({});
   }
