@@ -196,7 +196,7 @@ const server = http.createServer((req, res) => {
         setTimeout(() => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { slow: true } }));
-        }, 120);
+        }, 800);
         return;
       }
       if (msg.method === 'fast') {
@@ -332,7 +332,7 @@ const server = http.createServer((req, res) => {
       res.write('data: ' + JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\n\n');
       setTimeout(() => {
         if (!res.destroyed) res.end();
-      }, 2000);
+      }, 20000);
       return;
     }
 
@@ -354,6 +354,32 @@ const server = http.createServer((req, res) => {
       setTimeout(() => {
         req.socket.destroy();
       }, 30);
+      return;
+    }
+
+    // Over-limit bodies (> 8 MiB) on each response path, for test_body_limit_paths.
+    if (mode === 'big_error' || mode === 'big_202' || mode === 'big_sse_first') {
+      const answer = JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } });
+      res.on('error', () => {});
+      let pad = Buffer.alloc(1024 * 1024, 'a');
+      if (mode === 'big_error') {
+        res.writeHead(500, { 'Content-Type': 'text/plain' });
+      } else if (mode === 'big_202') {
+        // A valid answer followed by whitespace: only the 8 MiB limit stops it being accepted.
+        res.writeHead(202, { 'Content-Type': 'application/json' });
+        res.write(answer);
+        pad = Buffer.alloc(1024 * 1024, ' ');
+      } else {
+        // 9 MiB of SSE comments before the answer, so the limit trips before any answer.
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        pad = Buffer.from(': ' + 'x'.repeat(1024 * 1024) + '\n\n');
+      }
+      for (let i = 0; i < 9; i++) {
+        if (res.destroyed) break;
+        res.write(pad);
+      }
+      if (mode === 'big_sse_first' && !res.destroyed) res.write('data: ' + answer + '\n\n');
+      if (!res.destroyed) res.end();
       return;
     }
 
@@ -1038,6 +1064,150 @@ test_oversized_body() {
   pass "$name"
 }
 
+# 9b. The 8 MiB limit holds on every response path, not just plain JSON (test 9). Each case
+# is a body that is only refused because of the limit: without it the bridge reports a
+# different error (upstream HTTP 500) or accepts the answer. A stream that overflows after
+# its answer has no visible difference on stdout (the answer is already out); test 11c
+# (dup_sse_overflow) covers it through the "exceeded 8 MiB limit" line on stderr.
+test_body_limit_paths() {
+  local submode label
+  for submode in big_error big_202 big_sse_first; do
+    case "$submode" in
+      big_error) label="bridge rejects over-limit error (non-2xx) body (> 8 MiB)" ;;
+      big_202) label="bridge rejects over-limit 202 body (> 8 MiB)" ;;
+      *) label="bridge rejects SSE stream over 8 MiB before it answers" ;;
+    esac
+    local port_file="$T/$submode.port" log_file="$T/$submode.req.log" out_file="$T/$submode.out" err_file="$T/$submode.err"
+    local srv_pid
+    srv_pid=$(start_server "$submode" "$port_file" "$log_file")
+    local port
+    port=$(cat "$port_file")
+    local url="http://127.0.0.1:$port/mcp"
+
+    local rc=0
+    printf '%s\n' '{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{}}' \
+    | TILORI_AGENT=keel TILORI_MCP_URL="$url" MCP_BRIDGE_ALLOW_HTTP_LOCALHOST=1 \
+      MCP_BRIDGE_TIMEOUT_MS=30000 \
+      TILORI_AGENT_BIN="$STUB_TA" EXPECTED_AGENT=keel EXPECTED_URL="$url" \
+      node "$BRIDGE" tilori >"$out_file" 2>"$err_file" || rc=$?
+
+    kill "$srv_pid" 2>/dev/null || true
+    wait "$srv_pid" 2>/dev/null || true
+    cat "$out_file" "$err_file" >> "$SECRETS_LOG"
+
+    if [ "$rc" -ne 0 ]; then fail "$label" "bridge exited $rc"; continue; fi
+    if node -e '
+      const fs = require("fs");
+      const raw = fs.readFileSync(process.argv[1], "utf8").trim();
+      const lines = raw ? raw.split("\n").map((l) => JSON.parse(l)) : [];
+      if (lines.length !== 1) throw new Error("expected exactly 1 response line, got " + lines.length + ": " + raw.slice(0, 300));
+      const msg = lines[0];
+      if (msg.id !== 21 || !msg.error || !msg.error.message.includes("8 MiB") || msg.result) {
+        throw new Error("expected 8 MiB overflow error, got " + raw.slice(0, 300));
+      }
+    ' "$out_file"; then
+      pass "$label"
+    else
+      fail "$label" "assertion failed"
+    fi
+  done
+}
+
+# 9c. The bridge verifies the server certificate: a self-signed one must be refused before any
+# request (and so the key) is sent. The certificate and key are generated here, in the temp dir.
+# A control run that trusts the certificate shows the server and bridge otherwise work, so the
+# refusal is down to verification and not to a broken fake server.
+test_tls_untrusted_cert() {
+  local name="bridge refuses a self-signed HTTPS server before sending a request or key"
+  if ! command -v openssl >/dev/null 2>&1; then
+    fail "$name" "openssl not found; it is required to generate the test certificate (not skipping)"
+    return
+  fi
+  local dir="$T/tls"
+  mkdir -p "$dir"
+  if ! openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+      -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1" \
+      -keyout "$dir/key.pem" -out "$dir/cert.pem" >"$dir/openssl.log" 2>&1; then
+    fail "$name" "openssl could not generate the certificate: $(head -c 300 "$dir/openssl.log")"
+    return
+  fi
+
+  cat > "$dir/server.mjs" <<'TLSEOF'
+import https from 'node:https';
+import fs from 'node:fs';
+
+const [keyFile, certFile, portFile, logFile] = process.argv.slice(2);
+const server = https.createServer({ key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) }, (req, res) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    let msg = {};
+    try { msg = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
+    fs.appendFileSync(logFile, JSON.stringify({ auth: req.headers['authorization'] || null, method: msg.method || null }) + '\n');
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }));
+  });
+});
+server.on('tlsClientError', () => {});
+server.listen(0, '127.0.0.1', () => fs.writeFileSync(portFile, String(server.address().port)));
+TLSEOF
+
+  local port_file="$dir/port" log_file="$dir/req.log"
+  : > "$log_file"
+  node "$dir/server.mjs" "$dir/key.pem" "$dir/cert.pem" "$port_file" "$log_file" </dev/null >/dev/null 2>&1 &
+  local srv_pid=$!
+  local i=0
+  while [ ! -s "$port_file" ] && [ "$i" -lt 100 ]; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  if [ ! -s "$port_file" ]; then
+    kill "$srv_pid" 2>/dev/null || true
+    wait "$srv_pid" 2>/dev/null || true
+    fail "$name" "HTTPS test server did not start"
+    return
+  fi
+  local port
+  port=$(cat "$port_file")
+  local url="https://127.0.0.1:$port/mcp"
+
+  local out_file="$dir/out" err_file="$dir/err" rc=0
+  printf '%s\n' '{"jsonrpc":"2.0","id":31,"method":"tools/list","params":{}}' \
+  | TILORI_AGENT=keel TILORI_MCP_URL="$url" MCP_BRIDGE_TIMEOUT_MS=30000 \
+    TILORI_AGENT_BIN="$STUB_TA" EXPECTED_AGENT=keel EXPECTED_URL="$url" \
+    node "$BRIDGE" tilori >"$out_file" 2>"$err_file" || rc=$?
+
+  local out2="$dir/out2" err2="$dir/err2" rc2=0
+  printf '%s\n' '{"jsonrpc":"2.0","id":32,"method":"tools/list","params":{}}' \
+  | TILORI_AGENT=keel TILORI_MCP_URL="$url" MCP_BRIDGE_TIMEOUT_MS=30000 NODE_EXTRA_CA_CERTS="$dir/cert.pem" \
+    TILORI_AGENT_BIN="$STUB_TA" EXPECTED_AGENT=keel EXPECTED_URL="$url" \
+    node "$BRIDGE" tilori >"$out2" 2>"$err2" || rc2=$?
+
+  kill "$srv_pid" 2>/dev/null || true
+  wait "$srv_pid" 2>/dev/null || true
+  cat "$out_file" "$err_file" "$out2" "$err2" >> "$SECRETS_LOG"
+
+  if [ "$rc" -ne 0 ]; then fail "$name" "bridge exited $rc"; return; fi
+  if [ "$rc2" -ne 0 ]; then fail "$name" "control bridge exited $rc2"; return; fi
+  node -e '
+    const fs = require("fs");
+    const [outF, ctlF, logF] = process.argv.slice(1);
+    const out = fs.readFileSync(outF, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    if (out.length !== 1 || out[0].id !== 31 || !out[0].error || out[0].result) {
+      throw new Error("untrusted certificate: expected one error response, got " + JSON.stringify(out).slice(0, 300));
+    }
+    const ctl = fs.readFileSync(ctlF, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    if (ctl.length !== 1 || ctl[0].id !== 32 || !ctl[0].result || ctl[0].result.ok !== true) {
+      throw new Error("control with trusted certificate did not succeed: " + JSON.stringify(ctl).slice(0, 300));
+    }
+    const reqs = fs.readFileSync(logF, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    if (reqs.length !== 1 || reqs[0].auth !== "Bearer FAKE_SECRET_KEY_12345") {
+      throw new Error("server should have seen exactly the control request, got " + JSON.stringify(reqs));
+    }
+  ' "$out_file" "$out2" "$log_file" || { fail "$name" "assertion failed (server saw a request, or no error returned)"; return; }
+  pass "$name"
+}
+
 # 10. Request timeout returns error
 test_timeout() {
   local name="bridge returns error on request timeout"
@@ -1141,8 +1311,13 @@ test_init_clears_session() {
 # 11c. No duplicate error responses after an id was already answered
 test_no_duplicate_errors() {
   local name="bridge never emits duplicate error after SSE answer (timeout, overflow, drop)"
-  local submode
+  local submode tmo want
   for submode in dup_sse_timeout dup_sse_overflow dup_sse_drop; do
+    # Only the timeout case needs a short timeout, and it must still be long enough for the
+    # answer, sent at once, to arrive on a busy machine; the server holds the stream open for
+    # 20 s. The others must never time out, so give them far more than they can take.
+    tmo=30000
+    [ "$submode" = dup_sse_timeout ] && tmo=1000
     local port_file="$T/$submode.port" log_file="$T/$submode.req.log" out_file="$T/$submode.out" err_file="$T/$submode.err"
     local srv_pid
     srv_pid=$(start_server "$submode" "$port_file" "$log_file")
@@ -1153,7 +1328,7 @@ test_no_duplicate_errors() {
     local rc=0
     printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}' \
     | TILORI_AGENT=keel TILORI_MCP_URL="$url" MCP_BRIDGE_ALLOW_HTTP_LOCALHOST=1 \
-      MCP_BRIDGE_TIMEOUT_MS=150 \
+      MCP_BRIDGE_TIMEOUT_MS=$tmo \
       TILORI_AGENT_BIN="$STUB_TA" EXPECTED_AGENT=keel EXPECTED_URL="$url" \
       node "$BRIDGE" tilori >"$out_file" 2>"$err_file" || rc=$?
 
@@ -1162,6 +1337,15 @@ test_no_duplicate_errors() {
     cat "$out_file" "$err_file" >> "$SECRETS_LOG"
 
     if [ "$rc" -ne 0 ]; then fail "$name ($submode)" "bridge exited $rc"; return; fi
+    # The timeout and overflow cases must really hit their limit after the answer.
+    case "$submode" in
+      dup_sse_timeout) want="request timed out" ;;
+      dup_sse_overflow) want="exceeded 8 MiB limit" ;;
+      *) want="" ;;
+    esac
+    if [ -n "$want" ] && ! grep -Fq "$want" "$err_file"; then
+      fail "$name ($submode)" "bridge never hit the limit (expected '$want' on stderr): $(head -c 300 "$err_file")"; return
+    fi
     node -e '
       const fs = require("fs");
       const raw = fs.readFileSync(process.argv[1], "utf8").trim();
@@ -2849,6 +3033,8 @@ test_session_404
 test_401_refetch
 test_headers_stub_failure
 test_oversized_body
+test_body_limit_paths
+test_tls_untrusted_cert
 test_timeout
 test_bad_json_line
 test_init_clears_session
