@@ -81,9 +81,22 @@ for k, v in json.load(open(sys.argv[1]))["mcpServers"].items():
         sys.exit(f"{k}: {sorted(extra)}")
 PY
 
-# agy plugin validate: only the Claude-only files may have findings, plus the
-# one known size note on the shared Claude skill (it is loaded, truncated; the
-# message is matched exactly, so a different size fails and is looked at).
+# agy loads only the first 24000 bytes of a skill's body, so every skill must
+# fit (checked here too because CI has no agy), and the files a skill links to
+# must exist.
+python3 - "$P" <<'PY' || fail "a skill is too long for agy or links to a missing file"
+import glob, os, re, sys
+for path in sorted(glob.glob(f"{sys.argv[1]}/skills/*/SKILL.md") + glob.glob(f"{sys.argv[1]}/agy-skills/*/SKILL.md")):
+    text = open(path, encoding="utf-8").read()
+    size = len(text.split("---\n", 2)[2].encode())
+    if size > 24000:
+        sys.exit(f"{path}: the body is {size} bytes; agy loads 24000")
+    for link in re.findall(r"\]\(([^)#:]+)\)", text):
+        if not os.path.isfile(os.path.join(os.path.dirname(path), link)):
+            sys.exit(f"{path}: {link} does not exist")
+PY
+
+# agy plugin validate: only the Claude-only files may have findings.
 if command -v agy >/dev/null 2>&1; then
   h=$(mktemp -d); trap 'rm -rf "$h"' EXIT
   env -i PATH="$PATH" HOME="$h" agy plugin validate --json "$P" > "$h/out.json" 2> "$h/err" || fail "agy plugin validate failed: $(head -c 300 "$h/err")"
@@ -96,8 +109,6 @@ for f in d.get("findings", []):
     if f["severity"] == "note":
         continue
     if f["file"] in CLAUDE_ONLY and f["severity"] == "warning" and f["message"].startswith("never loaded"):
-        continue
-    if f["file"] == "skills/tilori/SKILL.md" and f["message"] == "the body is 26702 bytes; only the first 24000 are loaded":
         continue
     bad.append(f"{f['severity']} {f['file']}: {f['message']}")
 c = d.get("components", {})
