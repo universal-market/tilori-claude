@@ -318,10 +318,16 @@ are thin skills (`agy-skills/universal-market-setup`, `agy-skills/universal-mark
 session one detached watcher per agy process runs `tilori-agent watch --exec`,
 which hands each wake to `agy-hook.sh deliver`. State, queue, metadata and
 watcher belong to the agy process (not to a conversation, since one agy can
-switch conversation in place with `/resume`, `/fork` or `/new`): any
-conversation's turn marks the process busy, any Stop updates it, and a new
-conversation in the same process keeps the queue and the watcher and sets the
-state to unknown. A hook that cannot find its agy process does nothing.
+switch conversation in place with `/resume`, `/fork` or `/new`, and runs
+subagents): a turn of any conversation, a subagent's included, adds it to the
+set of busy conversations and marks the process busy. A Stop removes its
+conversation; a subagent's Stop (its `rootConversationId` is another
+conversation) does nothing else. Only a top-level Stop of the most recent
+top-level conversation takes the queue, and the process becomes idle only when
+the set is empty. A new conversation in the same process keeps the queue, the
+watcher and the set, and sets the state to unknown. A conversation whose Stop
+never fires (for example a killed subagent) stays in the set until agy
+restarts: that disables idle typing, never queued hand-over. A hook that cannot find its agy process does nothing.
 Directories of dead agy processes are removed at the next SessionStart, and a
 watcher removes only its own.
 
@@ -343,10 +349,15 @@ group is the terminal's foreground group; if that cannot be read, nothing is
 typed); the pane's process is the recorded one; the state is idle. The state
 becomes `typing` while the text is pasted; Enter is pressed only if it is still
 `typing`. If any hook ran in between, Enter is not pressed and the wakes are
-queued again, none lost or duplicated, but the pasted text stays in the prompt:
-it is not cleared, because a key sent then could land on a permission prompt or
-another conversation. Queued wakes and the new one go as one capped line
+queued again, but the pasted text stays in the prompt: it is not cleared,
+because a key sent then could land on a permission prompt or another
+conversation. So that wake is both at the prompt and in the queue, and arrives
+twice if you submit the text. Queued wakes and the new one go as one capped line
 (control characters removed; what does not fit stays queued).
+
+If no agy process is found above the hook, the SessionStart text says that
+wakes are off for the session. Without `/proc` the process start time comes
+from `ps -o lstart=` (untested here).
 
 Headless runs (`agy -p`, `--print`, `--prompt`, `acp`, or any run whose mode
 cannot be read; `-i` and `--prompt-interactive` are interactive) get the

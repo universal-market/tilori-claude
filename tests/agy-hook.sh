@@ -33,6 +33,7 @@ cleanup() {
     while kill -0 "$p" 2>/dev/null && [ $i -lt 100 ]; do i=$((i + 1)); sleep 0.2; done
     kill "$p" 2>/dev/null || :
   done
+  chmod -R u+w "$t" 2>/dev/null || :
   rm -rf "$t"
 }
 trap cleanup EXIT
@@ -82,7 +83,7 @@ for ev in session-start busy stop activity bogus; do
   for in in '' 'not json' '[1,2]' '{"conversationId":"../../x"}' '{"conversationId":5}'; do
     got=$(plain "$in" "$ev") || fail "$ev with '$in' exited non-zero"
     case "$ev" in
-      session-start) case "$got" in '{}'|'{"injectSteps"'*) ;; *) fail "session-start with '$in': $got" ;; esac ;;
+      session-start) case "$got" in *'wakes are off'*) ;; *) fail "session-start with no agy and '$in': $got" ;; esac ;;
       *) [ "$got" = '{}' ] || fail "$ev with '$in': $got" ;;
     esac
   done
@@ -107,7 +108,7 @@ kill -0 "$sup" 2>/dev/null || fail "no watcher running"
 [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["idleWakes"])' "$D/meta.json")" = False ] || fail "idle wakes on by default"
 
 # busy sets the state; a hook of a process with no state dir does nothing.
-got=$(H1 '{"conversationId":"conv-A"}' busy); [ "$got" = '{}' ] || fail "busy: $got"
+got=$(H1 '{}' busy); [ "$got" = '{}' ] || fail "busy: $got"
 [ "$(cat "$D/state")" = busy ] || fail "busy did not set busy"
 
 # deliver while busy and while unknown: queued.
@@ -122,7 +123,7 @@ if wake "$t/other" x 2>/dev/null; then fail "deliver accepted a foreign director
 if wake "$S/other" x 2>/dev/null; then fail "deliver accepted a directory not named for a process"; fi
 
 # Stop: hands over the queue once, as a continue; the next stop is idle.
-got=$(H1 '{"conversationId":"conv-A","fullyIdle":true}' stop)
+got=$(H1 '{"fullyIdle":true}' stop)
 python3 - "$got" <<'PY' || fail "stop did not hand over both wakes: $got"
 import json, sys
 d = json.loads(sys.argv[1])
@@ -191,6 +192,60 @@ while [ $i -lt 12 ]; do
   n=$(grep -o "race-$i\\b" "$t/seen" | wc -l)
   [ "$n" = 1 ] || fail "race-$i handed over $n times"
 done
+
+# Subagents and several conversations in one agy: only the current top-level
+# conversation's natural Stop takes the queue, and the process is idle only
+# when no conversation is mid-turn. (Default mode: state and queue only.)
+M='"conversationId":"main-1"'; SUB='"conversationId":"sub-1","rootConversationId":"main-1"'
+reset() { rm -f "$D/queue" "$D/conversations.json"; }
+# A subagent's Stop with a queued wake leaves the queue alone and the process busy.
+reset; H1 "{$M,\"rootConversationId\":\"main-1\"}" busy >/dev/null; H1 "{$SUB}" busy >/dev/null
+wake "$D" "for the main session"
+got=$(H1 "{$SUB,\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}" stop); [ "$got" = '{}' ] || fail "a subagent's Stop took the queue: $got"
+[ "$(queued "$D")" = 1 ] || fail "a subagent's Stop touched the queue"
+[ "$(cat "$D/state")" = busy ] || fail "a subagent's Stop changed the state"
+# With an empty queue it still does not make the process idle while the main turn runs.
+rm -f "$D/queue"; H1 "{$SUB}" busy >/dev/null
+got=$(H1 "{$SUB,\"fullyIdle\":true}" stop); [ "$got" = '{}' ] || fail "subagent stop: $got"
+[ "$(cat "$D/state")" = busy ] || fail "a subagent's Stop made the process idle"
+# The main Stop still drains after the subagent ran, and its turn goes on.
+wake "$D" "after the subagent"
+got=$(H1 "{$M,\"fullyIdle\":true}" stop)
+case "$got" in *'"decision":"continue"'*"after the subagent"*) ;; *) fail "the main Stop did not drain: $got" ;; esac
+[ "$(cat "$D/state")" = busy ] || fail "state after a hand-over is not busy"
+grep -q main-1 "$D/conversations.json" || fail "a continued turn is not in the busy set"
+got=$(H1 "{$M,\"fullyIdle\":true}" stop); [ "$got" = '{}' ] || fail "main stop: $got"
+[ "$(cat "$D/state")" = idle ] || fail "not idle after the main turn and the subagent"
+# A subagent still running keeps the process busy when the main turn ends.
+reset; H1 "{$M}" busy >/dev/null; H1 "{$SUB}" busy >/dev/null
+H1 "{$M,\"fullyIdle\":true}" stop >/dev/null; [ "$(cat "$D/state")" = busy ] || fail "idle with a subagent mid-turn"
+H1 "{$SUB,\"fullyIdle\":true}" stop >/dev/null; [ "$(cat "$D/state")" = busy ] || fail "a subagent's Stop set idle"
+# A subagent never becomes the current conversation.
+reset; H1 "{$M}" busy >/dev/null; H1 '{"conversationId":"sub-9","rootConversationId":"main-1"}' busy >/dev/null
+grep -q '"current":"main-1"' "$D/conversations.json" || fail "a subagent replaced the current conversation"
+# Another top-level conversation finishing in the background while one is mid-turn:
+# it takes nothing, and does not make the process idle.
+reset; H1 '{"conversationId":"conv-A"}' busy >/dev/null; H1 '{"conversationId":"conv-B"}' busy >/dev/null
+wake "$D" "for the current one"
+got=$(H1 '{"conversationId":"conv-A","fullyIdle":true}' stop); [ "$got" = '{}' ] || fail "a non-current Stop took the queue: $got"
+[ "$(queued "$D")" = 1 ] && [ "$(cat "$D/state")" = busy ] || fail "a background Stop touched the queue or state"
+got=$(H1 '{"conversationId":"conv-B","fullyIdle":true}' stop)
+case "$got" in *'"decision":"continue"'*"for the current one"*) ;; *) fail "the current conversation did not get the wake: $got" ;; esac
+# A missing or unsafe id still makes the process busy.
+reset; H1 '{"conversationId":"a b/../c"}' busy >/dev/null; [ "$(cat "$D/state")" = busy ] || fail "an unsafe id did not make it busy"
+H1 '{}' stop >/dev/null; reset
+# A conversation whose Stop never fires keeps the process busy (never typed into), across a new SessionStart.
+H1 '{"conversationId":"gone-1","rootConversationId":"main-1"}' busy >/dev/null
+H1 '{"conversationId":"conv-C"}' session-start >/dev/null
+H1 '{"conversationId":"conv-C","fullyIdle":true}' stop >/dev/null; [ "$(cat "$D/state")" = busy ] || fail "a leaked conversation let the process go idle"
+reset; rm -f "$D/state"
+# sweep is best effort: a dead process's directory that cannot be removed does not stop SessionStart.
+mkdir -p "$S/99999998-1/sub" "$S/99999997-1"; touch "$S/99999998-1/sub/f"; chmod 500 "$S/99999998-1/sub"
+got=$(H1 '{"conversationId":"conv-D"}' session-start)
+case "$got" in *TILORI_AGY_IDLE_WAKES*) ;; *) fail "SessionStart failed because of a directory it could not sweep: $got" ;; esac
+[ ! -e "$S/99999997-1" ] || fail "the sweep stopped at the first directory it could not remove"
+chmod 700 "$S/99999998-1/sub"; rm -rf "$S/99999998-1"
+rm -f "$D/state"
 
 # Typing (private tmux server, the fake agy in the pane).
 if ! command -v tmux >/dev/null 2>&1; then

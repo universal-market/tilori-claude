@@ -132,11 +132,21 @@ function procDir(agy, create) {
 
 /** Removes the state of agy processes that are gone. */
 function sweep(keep) {
-  for (const n of fs.readdirSync(stateRoot())) {
-    const m = /^(\d+)-(\d+)$/.exec(n);
-    const d = path.join(stateRoot(), n);
-    if (!m || n === keep || alive(Number(m[1]), m[2]) || !fs.lstatSync(d).isDirectory()) continue;
-    fs.rmSync(d, { recursive: true, force: true });
+  let names = [];
+  try {
+    names = fs.readdirSync(stateRoot());
+  } catch {
+    return;
+  }
+  for (const n of names) {
+    try {
+      const m = /^(\d+)-(\d+)$/.exec(n);
+      const d = path.join(stateRoot(), n);
+      if (!m || n === keep || alive(Number(m[1]), m[2]) || !fs.lstatSync(d).isDirectory()) continue;
+      fs.rmSync(d, { recursive: true, force: true });
+    } catch {
+      // best effort: a directory that vanished or can't be removed must not stop SessionStart
+    }
   }
 }
 
@@ -246,7 +256,11 @@ function procInfo(pid) {
   if (!ps) return null;
   const r = spawnSync(ps, ['-o', 'ppid=,pgid=,tpgid=,comm=', '-p', String(pid)], { encoding: 'utf8' });
   const m = /^\s*(\d+)\s+(\d+)\s+(-?\d+)\s+(.+?)\s*$/.exec(r.stdout || '');
-  return m ? { ppid: Number(m[1]), pgrp: Number(m[2]), tpgid: Number(m[3]), comm: path.basename(m[4]), start: '0' } : null;
+  if (!m) return null;
+  // Without /proc the start time is ps's lstart, kept as digits (the directory name pattern is digits).
+  const ls = spawnSync(ps, ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
+  const start = (ls.stdout || '').replace(/\D/g, '') || '0';
+  return { ppid: Number(m[1]), pgrp: Number(m[2]), tpgid: Number(m[3]), comm: path.basename(m[4]), start };
 }
 
 /** The agy process this hook runs under: the nearest ancestor named agy. */
@@ -345,7 +359,11 @@ function cmdSessionStart() {
   const agy = findAgy();
   let text = sessionText();
   const show = () => out(text ? { injectSteps: [{ systemMessage: { systemMessage: text } }] } : {});
-  if (!agy || !isInteractive(agyArgs(agy.pid)) || !resolveAgent(readConfig())) return show();
+  if (!agy) {
+    text = `${text ? `${text}\n` : ''}Tilori wakes are off for this session: the agy process was not found.`;
+    return show();
+  }
+  if (!isInteractive(agyArgs(agy.pid)) || !resolveAgent(readConfig())) return show();
   const dir = procDir(agy, true);
   sweep(path.basename(dir));
   const tmux = tmuxTarget();
@@ -390,27 +408,74 @@ function withDir(fn) {
   return dir ? fn(dir) : null;
 }
 
+// Which conversations are mid-turn, with the state, under the lock. One agy
+// runs many conversations (subagents, background ones, a /fork): the process is
+// idle only when none is busy, and only a top-level conversation's Stop may
+// take the queue.
+const PLACEHOLDER = '?';
+const convId = (input) => (typeof input.conversationId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(input.conversationId) ? input.conversationId : PLACEHOLDER);
+/** A subagent: its root conversation is another one. */
+const isSub = (input) => typeof input.rootConversationId === 'string' && input.rootConversationId !== '' && input.rootConversationId !== input.conversationId;
+
+function readConv(dir) {
+  try {
+    const c = JSON.parse(fs.readFileSync(path.join(dir, 'conversations.json'), 'utf8'));
+    return { current: typeof c.current === 'string' ? c.current : null, busy: Array.isArray(c.busy) ? c.busy.filter((x) => typeof x === 'string') : [] };
+  } catch {
+    return { current: null, busy: [] };
+  }
+}
+/** Replaced whole: a half-written set would read as empty, so as not busy. */
+function writeConv(dir, c) {
+  const f = path.join(dir, 'conversations.json');
+  fs.writeFileSync(`${f}.tmp`, JSON.stringify(c), { mode: 0o600 });
+  fs.renameSync(`${f}.tmp`, f);
+}
+const addBusy = (c, id) => ({ ...c, busy: [...c.busy.filter((x) => x !== id), id] });
+
+/** PreInvocation, from any conversation: the process is busy until that
+ * conversation's Stop. A subagent never becomes the current one. */
 function cmdBusy() {
-  withDir((dir) => locked(dir, () => setState(dir, 'busy'))); // any conversation's turn
+  const input = readStdin() ?? {};
+  const id = convId(input);
+  withDir((dir) =>
+    locked(dir, () => {
+      const c = addBusy(readConv(dir), id);
+      if (!isSub(input)) c.current = id;
+      writeConv(dir, c);
+      setState(dir, 'busy');
+    }),
+  );
   out({});
 }
 
-/** Hands queued wakes to the model only when the turn ended on its own
- * (NO_TOOL_CALL). After a cancel, an error or a limit it never overrides the
- * user and never loops: the queue waits for the next natural end, or for the
- * next idle wake when those are on. */
+/** Hands queued wakes to the model only when the current top-level
+ * conversation's turn ended on its own (NO_TOOL_CALL). After a cancel, an
+ * error or a limit it never overrides the user and never loops: the queue
+ * waits for the next natural end, or for the next idle wake when those are on.
+ * A subagent's Stop only removes it from the busy set. */
 function cmdStop() {
   const input = readStdin() ?? {};
+  const id = convId(input);
   const result = withDir((dir) =>
     locked(dir, () => {
+      let c = readConv(dir);
+      c = { ...c, busy: c.busy.filter((x) => x !== id) };
+      if (isSub(input)) {
+        writeConv(dir, c);
+        return null;
+      }
       const why = input.terminationReason;
       const natural = why === undefined || why === null || why === '' || why === 'NO_TOOL_CALL';
-      const items = natural ? drain(dir) : [];
+      const items = natural && (c.current === null || c.current === id) ? drain(dir) : [];
       if (items.length) {
+        writeConv(dir, addBusy(c, id)); // that turn goes on
         setState(dir, 'busy');
         return { decision: 'continue', reason: items.join('\n') };
       }
-      if (input.fullyIdle !== false) setState(dir, 'idle'); // not while background work runs
+      writeConv(dir, c);
+      // Idle only when nothing else is mid-turn and no background work runs.
+      setState(dir, c.busy.length === 0 && input.fullyIdle !== false ? 'idle' : 'busy');
       return null;
     }),
   );
