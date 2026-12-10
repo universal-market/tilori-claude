@@ -17,9 +17,10 @@ sha256=aaaa"
 
 # A fresh copy of the repo's tools and plugin manifest in its own git repo.
 setup() {
-  rm -rf "$t/r"; mkdir -p "$t/r/tools" "$t/r/plugins/universal-market/.claude-plugin" "$t/r/plugins/universal-market/vendor" "$t/r/tests"
+  rm -rf "$t/r"; mkdir -p "$t/r/tools" "$t/r/plugins/universal-market/.claude-plugin" "$t/r/plugins/universal-market/.antigravity-plugin" "$t/r/plugins/universal-market/vendor" "$t/r/tests"
   cp "$repo/tools/release.sh" "$t/r/tools/"
   printf '{\n  "name": "universal-market",\n  "version": "0.1.14",\n  "x": 1\n}\n' > "$t/r/plugins/universal-market/.claude-plugin/plugin.json"
+  printf '{\n  "name": "universal-market",\n  "version": "%s",\n  "y": 1\n}\n' "${AGY_VERSION:-0.1.14}" > "$t/r/plugins/universal-market/.antigravity-plugin/plugin.json"
   printf '# header\nold\n' > "$t/r/plugins/universal-market/vendor/SOURCE"
   (cd "$t/r" && git init -q && git -c user.name=t -c user.email=t@t add -A && git -c user.name=t -c user.email=t@t commit -qm init && git checkout -qb rel)
   # Stub gh: answers from env, writes the asset on download.
@@ -73,6 +74,14 @@ out=$(finish) || fail "good release, --finish: $out"
 case "$out" in *verified*"release: ready"*"sha256 \`aaaa\`"*"0.1.14 -> 0.1.15"*) ;; *) fail "good release summary: $out" ;; esac
 [ "$(version)" = 0.1.15 ] || fail "version not bumped"
 grep -q '"x": 1' "$t/r/plugins/universal-market/.claude-plugin/plugin.json" || fail "plugin.json lost other fields"
+# The Antigravity CLI manifest moves with it and keeps its other fields.
+agyj=$t/r/plugins/universal-market/.antigravity-plugin/plugin.json
+grep -q '^  "version": "0.1.15",$' "$agyj" || fail "agy manifest not bumped"
+grep -q '"y": 1' "$agyj" || fail "agy manifest lost other fields"
+# ...and a manifest that disagrees is refused before anything runs.
+AGY_VERSION=0.1.13 setup
+if out=$(run); then fail "mismatched agy manifest accepted: $out"; fi
+case "$out" in *"they move together"*) ;; *) fail "mismatched agy manifest message: $out" ;; esac
 
 refuse() { # name, expected message, env...
   name=$1; want=$2; shift 2

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "tilori": {
+      "command": "sh",
+      "args": ["${PLUGIN_ROOT}/scripts/agy-mcp.sh", "tilori"]
+    },
+    "market": {
+      "command": "sh",
+      "args": ["${PLUGIN_ROOT}/scripts/agy-mcp.sh", "market"]
+    }
+  }
+}

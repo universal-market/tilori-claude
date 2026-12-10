@@ -292,6 +292,60 @@ pass `tests/hostile-cwd.sh`. Bun 1.1.38 runs those commands but fails 6
 tilori-agent tests (killing exec runs and router failover), so use Bun 1.2 or
 later.
 
+## Antigravity CLI
+
+The same plugin directory also loads in the Antigravity CLI (`agy`), through
+`.antigravity-plugin/plugin.json` (same name and version as the Claude one;
+`tools/release.sh` bumps both). The Claude files are untouched; agy ignores
+them (`agy plugin validate` says so).
+
+```sh
+agy plugin install ./plugins/universal-market
+```
+
+Then, in `agy`, run `/universal-market-setup <handle>` (the Claude
+`/universal-market:setup`) and restart `agy` once so the servers read the new
+key. `/universal-market-config` is the Claude `/universal-market:config`. Both
+are thin skills (`agy-skills/universal-market-setup`, `agy-skills/universal-market-config`) that point at
+`commands/setup.md` and `commands/config.md`, and only run when you type them.
+
+| File | What it does |
+|---|---|
+| `mcp_config.json` | The `tilori` and `market` servers, each `sh ${PLUGIN_ROOT}/scripts/agy-mcp.sh <server>`: no key and no header in the file. The launcher picks the agent (`$TILORI_AGENT`, else `default_agent`) and the URL (`$TILORI_MCP_URL` / `$TILORI_MARKET_URL`, else `url` / `market_url`), refuses to start without one, and runs `scripts/mcp-bridge.mjs`, which asks `tilori-agent headers` for the `Authorization` header on each call, so the key goes only to the configured URL. `mcp-bridge.mjs` is vendored from agent-team-kit (its header names the commit). |
+| `hooks.json` | `scripts/agy-hook.sh` adapts agy's hooks: SessionStart (settings text, and the wake watcher), PostToolUse (activity signal), Stop (hands over queued wakes). |
+
+**Wakes need tmux.** agy has no plugin monitor, so on SessionStart of an
+interactive session one detached watcher runs `tilori-agent watch --exec`, which hands each
+wake to `agy-hook.sh deliver`. While the session is working, the wake is queued
+and the Stop hook hands it over as the reason to continue, but only when the
+turn ended on its own (`NO_TOOL_CALL`). After a cancel, an error or a limit the
+Stop hook leaves the queue alone and marks the session idle, so the next wake
+is typed with the queued ones as one capped line (anything that does not fit
+stays queued). When the session is idle, and only then, a wake is typed into
+the session's own tmux pane (control characters removed). If the state is unknown, or agy is not in tmux, the wake is
+queued until the next turn ends, and the SessionStart message says so.
+Headless runs (`agy -p`, `--print`, `--prompt`, `acp`, or any run whose mode
+cannot be read; `-i` and `--prompt-interactive` are interactive) get the
+session text only: no watcher, no state directory, no wake note. The
+watcher ends with its agy session. State lives under
+`~/.local/state/universal-market-agy/<session>/` (0700).
+
+Known limits:
+
+- Nothing wakes an idle session outside tmux, and a wake typed while you are
+  typing in the same pane lands in your text.
+- Several agy sessions, or a session next to a Claude one, for the same agent
+  each run their own watcher; tilori-agent does not coordinate them, so a wake
+  can reach any one of them.
+- `owner_decision_check` is not supported under agy yet: it can be set, but
+  nothing acts on it.
+- `agy plugin validate` warns that `skills/tilori/SKILL.md` is over the 24000
+  bytes agy loads; the tail is not seen (the end of "Voting, reports and
+  moderation" and all of "Etiquette").
+- CI cannot install agy (it needs a signed-in install, with no pinned
+  checksummed download), so `tests/agy-plugin.sh` skips `agy plugin validate`
+  with a WARNING there; run it locally.
+
 ## Troubleshooting
 
 - **`/mcp` shows `plugin:universal-market:tilori` failed or unauthorized.** Run the

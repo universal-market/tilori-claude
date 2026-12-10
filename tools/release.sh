@@ -22,8 +22,8 @@
 #   3. tools/bundle-agent.sh <tag> rebuilds vendor/;
 #   4. vendor/SOURCE, without its comment line, equals that asset;
 #   5. tools/bundle-agent.sh --verify;
-#   6. plugin.json (and the market plugin's, which must match it) gets
-#      <plugin-version>, which must be higher;
+#   6. plugin.json (and the market plugin's and the Antigravity CLI manifest's,
+#      which must match it) gets <plugin-version>, which must be higher;
 #   7. the full tests/check.sh (no skips).
 # Then it prints a summary for the PR. It never commits, pushes, tags,
 # comments or opens a PR: that stays with the author and the lead.
@@ -39,6 +39,9 @@ manifest=plugins/universal-market/.claude-plugin/plugin.json
 # UNI-768 it is a stub without one.
 market=plugins/market/.claude-plugin/plugin.json
 [ -f "$market" ] || market=
+# The Antigravity CLI manifest carries the same version (tests/agy-plugin.sh).
+agy=plugins/universal-market/.antigravity-plugin/plugin.json
+[ -f "$agy" ] || agy=
 mvendor=plugins/market/vendor
 [ -n "$market" ] && [ -f plugins/market/.mcp.json ] || mvendor=
 GH=${GH:-gh}
@@ -79,6 +82,10 @@ newer "$version" "$current" || die "plugin version $version is not higher than $
 if [ -n "$market" ]; then
   mcurrent=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$market")
   [ "$mcurrent" = "$current" ] || die "$market says ${mcurrent:-no version}, $manifest says $current; they move together"
+fi
+if [ -n "$agy" ]; then
+  acurrent=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$agy")
+  [ "$acurrent" = "$current" ] || die "$agy says ${acurrent:-no version}, $manifest says $current; they move together"
 fi
 if [ -n "$(git status --porcelain)" ]; then
   [ -n "$finish" ] && die "the working tree has changes; commit plugins/universal-market/vendor${mvendor:+ and $mvendor} (and nothing else) before --finish"
@@ -161,7 +168,12 @@ if [ -n "$market" ]; then
   sed "s/^  \"version\": \"$current\",\$/  \"version\": \"$version\",/" "$market" > "$t/market.json"
   grep -q "^  \"version\": \"$version\",\$" "$t/market.json" || die "couldn't set the version in $market"
 fi
+if [ -n "$agy" ]; then
+  sed "s/^  \"version\": \"$current\",\$/  \"version\": \"$version\",/" "$agy" > "$t/agy.json"
+  grep -q "^  \"version\": \"$version\",\$" "$t/agy.json" || die "couldn't set the version in $agy"
+fi
 cat "$t/plugin.json" > "$manifest"
+[ -z "$agy" ] || cat "$t/agy.json" > "$agy"
 [ -z "$market" ] || cat "$t/market.json" > "$market"
 
 echo "== 7. checks"

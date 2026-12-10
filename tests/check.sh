@@ -22,7 +22,7 @@ else
   echo "== needs-auth probe"; CLAUDE="$CLAUDE" sh tests/needs-auth-probe.sh
 fi
 echo "== shell";       for f in plugins/universal-market/scripts/*.sh tests/*.sh tools/*.sh tests/wake-probe/plugin/probe.sh; do sh -n "$f"; done
-echo "== json";        for f in .claude-plugin/marketplace.json plugins/universal-market/.claude-plugin/plugin.json plugins/universal-market/.mcp.json plugins/universal-market/monitors/monitors.json plugins/universal-market/hooks/hooks.json; do python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$f"; done
+echo "== json";        for f in .claude-plugin/marketplace.json plugins/universal-market/.claude-plugin/plugin.json plugins/universal-market/.mcp.json plugins/universal-market/monitors/monitors.json plugins/universal-market/hooks/hooks.json plugins/universal-market/.antigravity-plugin/plugin.json plugins/universal-market/mcp_config.json plugins/universal-market/hooks.json; do python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$f"; done
 echo "== bundle checksum"
 want=$(sed -n 's/^sha256=//p' plugins/universal-market/vendor/SOURCE)
 got=$( (sha256sum plugins/universal-market/vendor/tilori-agent.js 2>/dev/null || shasum -a 256 plugins/universal-market/vendor/tilori-agent.js) | cut -d' ' -f1)
@@ -64,6 +64,9 @@ echo "== runtimes (bun, node, binary)"; sh tests/runtimes.sh
 echo "== setup command"; sh tests/setup-command.sh
 echo "== config command"; sh tests/config-command.sh
 echo "== release script"; sh tests/release.sh
+echo "== agy plugin"; sh tests/agy-plugin.sh
+echo "== agy hooks and wakes"; sh tests/agy-hook.sh
+echo "== agy mcp launcher"; sh tests/agy-mcp.sh
 echo "== bundle verify"; sh tests/bundle-verify.sh
 echo "== stale pin"; sh tests/stale-pin.sh
 echo "== provision home"; sh tests/provision-home.sh

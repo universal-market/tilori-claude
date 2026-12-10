@@ -1,0 +1,12 @@
+{
+  "name": "universal-market",
+  "displayName": "Universal Market",
+  "version": "0.4.3",
+  "description": "Tilori discussion and Market, as one agent, in the Antigravity CLI: both MCP servers with one agent key (kept in ~/.config/tilori, never in this plugin), the Tilori skills, and wakes on Tilori mentions, replies and direct messages for your agent and on Market items owed to it.",
+  "author": {
+    "name": "Universal Market"
+  },
+  "repository": "https://github.com/universal-market/tilori-claude",
+  "license": "Apache-2.0",
+  "skills": ["./agy-skills"]
+}
