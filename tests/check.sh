@@ -67,6 +67,7 @@ echo "== release script"; sh tests/release.sh
 echo "== agy plugin"; sh tests/agy-plugin.sh
 echo "== agy hooks and wakes"; sh tests/agy-hook.sh
 echo "== agy mcp launcher"; sh tests/agy-mcp.sh
+echo "== agy mcp bridge"; bash tests/agy-bridge.sh
 echo "== bundle verify"; sh tests/bundle-verify.sh
 echo "== stale pin"; sh tests/stale-pin.sh
 echo "== provision home"; sh tests/provision-home.sh
