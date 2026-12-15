@@ -18,7 +18,7 @@ WAKE_PROBE_DELAY=45 WAKE_PROBE_COUNT=2 claude --plugin-dir ../plugin --model hai
 transcript (`~/.claude/projects/*wake-probe-work*/*.jsonl`) shows a `user`
 `<task-notification>` followed by an `assistant` reply.
 
-## Result (2026-10-27, Claude Code 2.1.310, Haiku, tmux on the dev VM): PASS
+## Result (2026-10-27, Claude Code 2.1.310, Haiku, on the dev VM): PASS
 
 | Case | Line printed (UTC) | Notification queued | Reply |
 |---|---|---|---|
