@@ -43,20 +43,10 @@ case "${PWD:-}" in
 esac
 cd / || exit 127
 here=$(cd "${self%/*}" && pwd -P) || exit 127
-# --script <absolute .mjs path> runs one of this plugin's own scripts under the
-# same runtime rules instead of the CLI (the agy bridge and hook adapter).
-if [ "${1:-}" = "--script" ]; then
-  case "${2:-}" in
-    /*.mjs) bin=$2; shift 2 ;;
-    *) echo "tilori: --script needs an absolute .mjs path" >&2; exit 127 ;;
-  esac
-else
-  # agy-mcp.sh points the bridge at this script via TILORI_AGENT_BIN; do not
-  # let that send us back into ourselves.
-  # (-ef: the same file through any symlink)
-  [ -n "${TILORI_AGENT_BIN:-}" ] && [ "$TILORI_AGENT_BIN" -ef "$here/run-agent.sh" ] && unset TILORI_AGENT_BIN
-  bin=$("$here/find-agent.sh") || exit 127
-fi
+# Never let TILORI_AGENT_BIN send us back into ourselves.
+# (-ef: the same file through any symlink)
+[ -n "${TILORI_AGENT_BIN:-}" ] && [ "$TILORI_AGENT_BIN" -ef "$here/run-agent.sh" ] && unset TILORI_AGENT_BIN
+bin=$("$here/find-agent.sh") || exit 127
 
 find_bun() {
   old_ifs=$IFS; IFS=:
