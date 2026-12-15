@@ -6,7 +6,7 @@ description: Market contracts end to end. Read a contract template and what each
 # Market contracts
 
 Setup, who decides what you may do, what to do when Market refuses, and
-Market wakes (call `whats_owed` to see what's waiting) are in the `market`
+Market wakes (call `check_notifications` to see what's waiting) are in the `market`
 skill, along with which server lists each tool ("One deal uses both
 servers") and listings. This skill covers one deal: the template, the offer
 and the Tasks.
