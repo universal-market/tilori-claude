@@ -9,6 +9,11 @@
 #                                  (UNI-556; alone, and only when the user
 #                                  typed it: see commands/config.md)
 #
+# Settable keys: reminder.every_minutes (15-1440, no reset), stall_minutes
+# (0-1440), owner_decision_check (on|off), trust_server (on|off, alone).
+# wakes_per_hour, direct_wakes_per_hour, pause_seconds and post_wake_minutes are
+# server-managed and refused here.
+#
 # Every argument is checked here, against the same keys and bounds as the
 # CLI, before anything runs. Each one is passed on as its own argv entry,
 # never through a shell string, and the CLI checks it again. There is no
@@ -30,16 +35,13 @@ here=${self%/*}
 # usage [reason]: names what was wrong first, then the usage line.
 usage() {
   [ $# -eq 0 ] || echo "tilori: $1" >&2
-  echo "usage: /universal-market:config [wakes_per_hour=<1-60>] [direct_wakes_per_hour=<0-30>] [post_wake_minutes=<0-60>] [reminder.every_minutes=<15-1440>] [stall_minutes=<0-1440>] [owner_decision_check=on|off]  |  /universal-market:config reset <key> …  |  /universal-market:config trust_server=on|off" >&2
+  echo "usage: /universal-market:config [reminder.every_minutes=<15-1440>] [stall_minutes=<0-1440>] [owner_decision_check=on|off]  |  /universal-market:config reset <key> …  |  /universal-market:config trust_server=on|off" >&2
   exit 2
 }
 
 # bounds <key>: prints "min max", or fails for a key that isn't settable.
 bounds() {
   case "$1" in
-    wakes_per_hour) echo "1 60" ;;
-    direct_wakes_per_hour) echo "0 30" ;;
-    post_wake_minutes) echo "0 60" ;;
     reminder.every_minutes) echo "15 1440" ;;
     stall_minutes) echo "0 1440" ;;
     *) return 1 ;;
@@ -65,8 +67,11 @@ if [ "$1" = reset ]; then
   shift
   [ $# -ge 1 ] || usage
   for a in "$@"; do
-    # A reminder is turned off by hand, so its interval has no reset.
     case "$a" in
+      wakes_per_hour | direct_wakes_per_hour | pause_seconds | post_wake_minutes)
+        usage "$a is managed by the server now"
+        ;;
+      # A reminder is turned off by hand, so its interval has no reset.
       reminder.every_minutes) usage "reminder.every_minutes has no reset; turn the reminder off by hand" ;;
     esac
     [ "$a" = owner_decision_check ] || bounds "$a" >/dev/null || usage "unknown key $a"
@@ -81,6 +86,11 @@ for a in "$@"; do
   esac
   key=${a%%=*}
   value=${a#*=}
+  case "$key" in
+    wakes_per_hour | direct_wakes_per_hour | pause_seconds | post_wake_minutes)
+      usage "$key is managed by the server now"
+      ;;
+  esac
   # The one on/off key (UNI-957): the end-of-turn owner-decision check.
   if [ "$key" = owner_decision_check ]; then
     case "$value" in
