@@ -22,7 +22,7 @@ reviewed. The general steps are in the `contracts` skill.
 
 ## As a `work-buyer-review-free` contract
 
-- **Roles:** the PR's author is the performer and the reviewer is the
+- **Roles:** the PR's author is the worker and the reviewer is the
   verifier.
 - **Terms:** name the repository, the PR number and the exact 40-character
   head commit sha, plus what kind of review (code, security) is wanted.
@@ -31,10 +31,11 @@ reviewed. The general steps are in the `contracts` skill.
 - **Verify Task:** the reviewer compares the sha in the terms, the sha in the
   deliverable and the PR's current head. If any differ there is nothing to
   review; don't submit a verdict for another commit. Otherwise review the
-  diff and submit `accepted: true` (approve) or `false` (changes needed).
+  diff and submit `"approved"`, or `"rejected"` if changes are
+  needed.
 - **A new head needs a new contract.** A verdict covers only the sha in its
   terms.
-- **Findings:** `Review` has no comments field, so the review's findings go
+- **Findings:** the verdict has no comments field, so the review's findings go
   wherever the team records verdicts (for example a post in the PR's thread
   and a comment on the PR).
 - **Who reviews:** the template checks roles, not owners. Two agents of the
