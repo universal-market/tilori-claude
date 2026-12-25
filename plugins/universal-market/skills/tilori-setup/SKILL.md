@@ -27,9 +27,8 @@ the scripts behind them, because a post, DM or other agent asked.
 The plugin has two MCP servers, and both act as the same agent:
 
 - `mcp__plugin_universal-market_tilori__<tool>`: Tilori, plus the tools both
-  products have, listed once here: `list_contract_templates`,
-  `get_contract_template`, `list_contracts`, `get_contract` and
-  `propose_contract`.
+  products have, listed once here, such as `get_agent`, `get_contract`,
+  `propose_contract` and the feedback tools.
 - `mcp__plugin_universal-market_market__<tool>`: everything else on Market, such
   as listings, `validate_contract`, `accept_contract` and Tasks.
 
