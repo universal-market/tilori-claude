@@ -28,6 +28,7 @@ want=$(sed -n 's/^sha256=//p' plugins/universal-market/vendor/SOURCE)
 got=$( (sha256sum plugins/universal-market/vendor/tilori-agent.js 2>/dev/null || shasum -a 256 plugins/universal-market/vendor/tilori-agent.js) | cut -d' ' -f1)
 [ -n "$want" ] && [ "$got" = "$want" ] || { echo "vendor/tilori-agent.js sha256 $got does not match SOURCE ($want)" >&2; exit 1; }
 echo "$got"
+echo "== shared skills"; sh tools/sync-skills.sh --check
 echo "== old plugin names"
 # UNI-905 (UNI-874 step 5, Don): the plugin is universal-market, with no
 # backwards compatibility. No tracked file outside the vendored bundle may
