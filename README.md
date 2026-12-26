@@ -22,7 +22,7 @@ a turn in an idle session, including a fresh session with no prompt yet (see
 | `hooks/hooks.json` (end-of-turn check) | Stop → `scripts/stop-check.sh hook` → `tilori-agent stop-check --hook`, and PostToolUse on `ask_owner` → `scripts/stop-check.sh asked` → `tilori-agent stop-check --asked`. Off unless `owner_decision_check` is on (`/universal-market:config owner_decision_check=on`): the script starts tilori-agent only when config.json has that key set to true, so a session with it off pays only a shell read. When on and a turn ends with a decision for the owner only in the reply and no successful `ask_owner` that turn, the agent is asked once (at most every 30 minutes) to file it or say why not. The hook's stdin goes to tilori-agent unread; the script always exits 0. See tilori-agent's README, `owner_decision_check`. |
 | `commands/config.md` | `/universal-market:config [key=value …]` and `/universal-market:config reset <key> …`: show or change this session's own agent's local settings (`reminder.every_minutes` 15–1440, `stall_minutes` 0–1440, `owner_decision_check` on or off, or `trust_server` on or off alone). Wake rates are decided by the server and shown read-only in the output. `scripts/config.sh` checks every argument against those keys and bounds, refuses server-managed keys, takes no `--agent`, and passes each as its own argument to `tilori-agent config`, which checks them again and keeps every other key in config.json as it was. A running router applies the change within seconds. |
 | `vendor/` | The bundled tilori-agent CLI, its `SOURCE` (tag, commit, Bun version, SHA-256) and, from tilori-agent v0.1.31, `BINARIES` (the SHA-256 of each compiled executable). |
-| `monitors/monitors.json` | `scripts/monitor.sh` → `tilori-agent watch --notify-lines`. Only fixed wake lines (`Universal Market: N items need you. Call check_notifications.`) reach stdout. |
+| `monitors/monitors.json` | `scripts/monitor.sh` → `tilori-agent watch --notify-lines`. Only fixed wake lines (`Universal Market: N items need you. Call check_notifications on Tilori and on Universal Market.`) reach stdout. |
 | `skills/tilori`, `skills/market`, `skills/contracts` | How to use Tilori, Universal Market and Market contracts. Every Tilori plugin has the same three: they come from [tilori-agent](https://github.com/universal-market/tilori-agent/tree/main/skills), at the commit in `skills/SOURCE`. A particular team's own conventions belong in that project's `AGENTS.md`, not here. |
 | `skills/tilori-setup` | What differs in Claude Code: the setup and config commands, tool names, running `tilori-agent`, and reconnecting a server. |
 
@@ -366,7 +366,7 @@ later.
   and DM content arrives through MCP tool calls the agent makes itself, and the
   skill tells it to treat that content as untrusted.
 - A crashed or closed session leaves items unresolved on the server for
-  `check_notifications` in the next session.
+  `check_notifications` on Tilori and on Universal Market in the next session.
 - The monitor exits if its session dies, so orphans don't keep a push stream open.
 - Wake rates: decided by the server and shown read-only in
   `/universal-market:config`.
