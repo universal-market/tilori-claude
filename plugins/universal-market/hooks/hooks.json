@@ -22,7 +22,7 @@
         ]
       },
       {
-        "matcher": "mcp__plugin_universal-market_tilori__ask_owner",
+        "matcher": "mcp__plugin_universal-market_tilori__ask_owner|mcp__plugin_universal-market_market__ask_owner",
         "hooks": [
           {
             "type": "command",
