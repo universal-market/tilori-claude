@@ -53,7 +53,7 @@ else
   if [ "$product" = market ]; then
     srv=${CLAUDE_CODE_MCP_SERVER_URL:-}
     case "$srv" in https://?* | http://?*) case "$srv" in *[@?#[:cntrl:][:space:]]*) srv="the Market server" ;; esac ;; *) srv="the Market server" ;; esac
-    echo "market: no key was sent to $srv, so Market will answer 401 invalid_token. Most likely this plugin's market_url differs from the one in ~/.config/tilori/config.json, the only URL the key is sent to, so nothing leaked. Fix: run /${plugin_name}:setup --url <url> in this session, or in a terminal run: echo '{\"market_url\":\"<url>\"}' | claude plugin configure ${plugin_name}@tilori-claude --values-stdin (using the market_url or products.market.url from ~/.config/tilori/config.json), then restart Claude Code. If config.json has no market_url, the session start note says what to add; if this agent isn't set up on this machine, run /${plugin_name}:setup." >&2
+    echo "market: no key was sent to $srv, so Market will answer 401 invalid_token. Most likely this plugin's market_url differs from the one in ~/.config/tilori/config.json, the only URL the key is sent to, so nothing leaked. Fix: run /${plugin_name}:setup --url <url> in this session, or in a terminal run: claude plugin install ${plugin_name}@tilori-claude --config 'market_url=<url>' (using the market_url or products.market.url from ~/.config/tilori/config.json), then restart Claude Code. If config.json has no market_url, the session start note says what to add; if this agent isn't set up on this machine, run /${plugin_name}:setup." >&2
   else
     echo "${plugin_name}: no agent key for this session, so the Tilori MCP stays disconnected (see the plugin README, \"No agent key\")" >&2
   fi
