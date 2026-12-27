@@ -1,6 +1,6 @@
 #!/bin/sh
 # SessionStart hook: gives the session its Tilori/Market settings via
-# `tilori-agent policy --hook`, refreshes the stable launcher in
+# `tilori-agent policy --hook --plugin <name>`, refreshes the stable launcher in
 # $CLAUDE_PLUGIN_DATA, and (for the Tilori plugin) warns once if an existing
 # home still uses Market without the `market` plugin installed.
 set -u
@@ -113,73 +113,7 @@ PY
   fi
 }
 
-out=$("$here/run-agent.sh" policy --hook 2>/dev/null) || exit 0
-if [ -n "$out" ]; then
-  case "$out" in
-    *mcp__plugin_universal-market_tilori__* | *mcp__plugin_universal-market_market__* | */universal-market:*)
-      if [ -x /usr/bin/python3 ] && rewritten=$(cd / && PATH=/usr/bin:/bin /usr/bin/python3 - "$out" "$plugin_name" "$here/../commands" <<'PY' 2>/dev/null
-import json, os, re, sys
-raw, pname, cmds_dir = sys.argv[1], sys.argv[2], sys.argv[3]
-cmd_map = {}
-if pname in ("tilori", "market"):
-    if os.path.isfile(os.path.join(cmds_dir, "config.md")):
-        cmd_map["config"] = f"/{pname}:config"
-    if os.path.isfile(os.path.join(cmds_dir, "setup.md")):
-        cmd_map["setup"] = f"/{pname}:setup"
-def fix(s):
-    if not isinstance(s, str):
-        return s
-    s = (
-        s.replace("mcp__plugin_universal-market_tilori__", "mcp__plugin_tilori_tilori__")
-        .replace("mcp__plugin_universal-market_market__", "mcp__plugin_market_market__")
-    )
-    if "/universal-market:" in s:
-        s = re.sub(
-            r"/universal-market:([A-Za-z0-9_-]+)",
-            lambda m: cmd_map.get(m.group(1), "a plugin command"),
-            s,
-        )
-        s = s.replace("/universal-market:", "a plugin command")
-    return s
-try:
-    obj = json.loads(raw)
-    if not isinstance(obj, dict):
-        raise ValueError
-except Exception:
-    sys.exit(1)
-if "systemMessage" in obj:
-    obj["systemMessage"] = fix(obj["systemMessage"])
-hook = obj.get("hookSpecificOutput")
-if isinstance(hook, dict) and "additionalContext" in hook:
-    hook["additionalContext"] = fix(hook["additionalContext"])
-print(json.dumps(obj))
-PY
-      ); then
-        out=$rewritten
-      else
-        set -- \
-          -e 's|mcp__plugin_universal-market_tilori__|mcp__plugin_tilori_tilori__|g' \
-          -e 's|mcp__plugin_universal-market_market__|mcp__plugin_market_market__|g'
-        if [ "$plugin_name" = tilori ] || [ "$plugin_name" = market ]; then
-          if [ -f "$here/../commands/config.md" ]; then
-            set -- "$@" \
-              -e "s|/universal-market:config\\([^A-Za-z0-9_-]\\)|/${plugin_name}:config\\1|g" \
-              -e "s|/universal-market:config$|/${plugin_name}:config|g"
-          fi
-          if [ -f "$here/../commands/setup.md" ]; then
-            set -- "$@" \
-              -e "s|/universal-market:setup\\([^A-Za-z0-9_-]\\)|/${plugin_name}:setup\\1|g" \
-              -e "s|/universal-market:setup$|/${plugin_name}:setup|g"
-          fi
-        fi
-        set -- "$@" \
-          -e 's|/universal-market:[A-Za-z0-9_-]*|a plugin command|g' \
-          -e 's|/universal-market:|a plugin command|g'
-        out=$(printf '%s\n' "$out" | (cd / && PATH=/usr/bin:/bin sed "$@"))
-      fi
-      ;;
-  esac
-fi
+out=$("$here/run-agent.sh" policy --hook --plugin "$plugin_name" 2>/dev/null) || exit 0
 if [ -z "$out" ]; then
   # Plain absolute $here only for the hint command line.
   case "$here" in

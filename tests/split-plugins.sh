@@ -298,15 +298,16 @@ rm -f "$sc_log"
 out_m=$(run_sc market hook)
 [ "$out_m" = '{"decision":"block","reason":"r"}' ] || fail "stop-check no record, market: $out_m"
 
-# 6. SessionStart policy skip and prefix rewrite (Should-fix 3).
+# 6. SessionStart policy skip and --plugin flag pass-through.
 ss_log="$t/ss.log"
 ss_stub="$t/tilori-agent-ss"
 cat >"$ss_stub" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" >>"$ss_log"
-if [ "\$1" = policy ] && [ "\$2" = --hook ]; then
-  cat <<'JSON'
-{"systemMessage":"Add rule for mcp__plugin_universal-market_tilori__propose_contract","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Never run /universal-market:config; see mcp__plugin_universal-market_tilori__create_post and mcp__plugin_universal-market_market__create_listing."}}
+if [ "\$1" = policy ] && [ "\$2" = --hook ] && [ "\$3" = --plugin ] && [ -n "\${4:-}" ]; then
+  pname=\$4
+  cat <<JSON
+{"systemMessage":"Add rule for mcp__plugin_tilori_tilori__propose_contract","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Never run /\${pname}:config; see mcp__plugin_tilori_tilori__create_post and mcp__plugin_market_market__create_listing."}}
 JSON
   exit 0
 fi
@@ -318,13 +319,14 @@ run_ss() {
   (cd "$t/proj" && env -i HOME="$t/home" PATH=".:/usr/bin:/bin" TILORI_AGENT_BIN="$ss_stub" "$repo/plugins/$1/scripts/session-start.sh")
 }
 
-# 6a. Both tilori and market installed -> market skips; tilori runs and rewrites.
-printf '{"version":2,"plugins":{"tilori@tilori-claude":[{"scope":"user","version":"0.6.0"}],"market@tilori-claude":[{"scope":"user","version":"0.6.0"}]}}\n' >"$t/home/.claude/plugins/installed_plugins.json"
+# 6a. Both tilori and market installed -> market skips; tilori runs with --plugin tilori.
+printf '{"version":2,"plugins":{"tilori@tilori-claude":[{"scope":"user","version":"0.7.0"}],"market@tilori-claude":[{"scope":"user","version":"0.7.0"}]}}\n' >"$t/home/.claude/plugins/installed_plugins.json"
 rm -f "$ss_log"
 out_m=$(run_ss market)
 [ -z "$out_m" ] || fail "session-start tilori+market: market should skip: $out_m"
 [ ! -e "$ss_log" ] || fail "session-start market skipped should not invoke CLI"
 out_t=$(run_ss tilori)
+[ "$(cat "$ss_log")" = "policy --hook --plugin tilori" ] || fail "session-start tilori args: $(cat "$ss_log")"
 printf '%s' "$out_t" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -335,19 +337,21 @@ assert "mcp__plugin_tilori_tilori__create_post" in ac, ac
 assert "mcp__plugin_market_market__create_listing" in ac, ac
 assert "/tilori:config" in ac, ac
 assert "universal-market" not in sm and "universal-market" not in ac, (sm, ac)
-' || fail "session-start tilori rewrite failed: $out_t"
+' || fail "session-start tilori --plugin output failed: $out_t"
 
 # 6b. Combined installed -> both tilori and market skip.
-printf '{"version":2,"plugins":{"universal-market@tilori-claude":[{"scope":"user","version":"0.5.0"}],"tilori@tilori-claude":[{"scope":"user","version":"0.6.0"}],"market@tilori-claude":[{"scope":"user","version":"0.6.0"}]}}\n' >"$t/home/.claude/plugins/installed_plugins.json"
+printf '{"version":2,"plugins":{"universal-market@tilori-claude":[{"scope":"user","version":"0.6.0"}],"tilori@tilori-claude":[{"scope":"user","version":"0.7.0"}],"market@tilori-claude":[{"scope":"user","version":"0.7.0"}]}}\n' >"$t/home/.claude/plugins/installed_plugins.json"
 rm -f "$ss_log"
 out_t=$(run_ss tilori)
 out_m=$(run_ss market)
 [ -z "$out_t" ] && [ -z "$out_m" ] || fail "session-start combined installed: t=$out_t m=$out_m"
 [ ! -e "$ss_log" ] || fail "session-start combined installed invoked CLI"
 
-# 6c. Only market installed -> market runs and rewrites /universal-market: to /market:.
-printf '{"version":2,"plugins":{"market@tilori-claude":[{"scope":"user","version":"0.6.0"}]}}\n' >"$t/home/.claude/plugins/installed_plugins.json"
+# 6c. Only market installed -> market runs with --plugin market.
+printf '{"version":2,"plugins":{"market@tilori-claude":[{"scope":"user","version":"0.7.0"}]}}\n' >"$t/home/.claude/plugins/installed_plugins.json"
+rm -f "$ss_log"
 out_m=$(run_ss market)
+[ "$(cat "$ss_log")" = "policy --hook --plugin market" ] || fail "session-start market args: $(cat "$ss_log")"
 printf '%s' "$out_m" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -358,7 +362,7 @@ assert "mcp__plugin_tilori_tilori__create_post" in ac, ac
 assert "mcp__plugin_market_market__create_listing" in ac, ac
 assert "/market:config" in ac, ac
 assert "universal-market" not in sm and "universal-market" not in ac, (sm, ac)
-' || fail "session-start market rewrite failed: $out_m"
+' || fail "session-start market --plugin output failed: $out_m"
 
 # 7. Installed-plugin scope and enabledPlugins checks (python3, node, and no-runtime fallback).
 mkdir -p "$t/proj-other" "$t/proj-sub/nested" "$t/proj-similar"
@@ -539,59 +543,9 @@ SH
   [ "$out_mon_nort" = "args=watch --notify-lines --product $p" ] || fail "no-rt $p monitor output: $out_mon_nort"
 done
 
-# 8. Command rewrite: never names a command the plugin lacks; unknown commands
-#    become a neutral phrase (including prefix collisions like :configure),
-#    tested for both python3 and sed fallback, plus real vendored policy --hook.
-cat >"$stub" <<'SH'
-#!/bin/sh
-if [ "$1" = policy ] && [ "$2" = --hook ]; then
-  cat <<'JSON'
-{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Run /universal-market:config or /universal-market:setup; never /universal-market:configure or /universal-market:nonexistent or /universal-market:."}}
-JSON
-  exit 0
-fi
-exit 1
-SH
-chmod +x "$stub"
+# 8. Real vendored policy --hook --plugin <name>: emits split plugin commands
+#    and tool prefixes directly without any plugin-side rewrite.
 rm -f "$t/home/.claude/plugins/installed_plugins.json"
-
-for p in tilori market; do
-  out=$(cd "$t/proj" && env -i HOME="$t/home" PATH=/usr/bin:/bin TILORI_AGENT_BIN="$stub" "$repo/plugins/$p/scripts/session-start.sh")
-  printf '%s' "$out" | python3 -c '
-import json, os, re, sys
-p, repo = sys.argv[1], sys.argv[2]
-d = json.load(sys.stdin)
-ac = d["hookSpecificOutput"]["additionalContext"]
-assert f"/{p}:config" in ac and f"/{p}:setup" in ac, ac
-assert f"/{p}:configure" not in ac and f"/{p}:nonexistent" not in ac, ac
-assert "universal-market" not in ac, ac
-cmds_dir = os.path.join(repo, "plugins", p, "commands")
-for m in re.finditer(r"/(tilori|market):([A-Za-z0-9_-]+)", ac):
-    assert os.path.isfile(os.path.join(repo, "plugins", m.group(1), "commands", m.group(2) + ".md")), m.group(0)
-' "$p" "$repo" || fail "command rewrite (python3) failed for $p: $out"
-done
-
-# Exercise the sed fallback path (without /usr/bin/python3).
-mkdir -p "$t/sedplug/tilori/.claude-plugin" "$t/sedplug/tilori/commands" "$t/sedplug/tilori/scripts"
-cp "$repo/plugins/tilori/.claude-plugin/plugin.json" "$t/sedplug/tilori/.claude-plugin/"
-cp "$repo/plugins/tilori/commands/"*.md "$t/sedplug/tilori/commands/"
-cp "$repo/plugins/tilori/scripts/"*.sh "$t/sedplug/tilori/scripts/"
-sed 's|/usr/bin/python3|/nonexistent/python3|g' "$repo/plugins/tilori/scripts/session-start.sh" >"$t/sedplug/tilori/scripts/session-start.sh"
-chmod +x "$t/sedplug/tilori/scripts/"*.sh
-out_sed=$(cd "$t/proj" && env -i HOME="$t/home" PATH=/usr/bin:/bin TILORI_AGENT_BIN="$stub" "$t/sedplug/tilori/scripts/session-start.sh")
-printf '%s' "$out_sed" | python3 -c '
-import json, os, re, sys
-repo = sys.argv[1]
-d = json.load(sys.stdin)
-ac = d["hookSpecificOutput"]["additionalContext"]
-assert "/tilori:config" in ac and "/tilori:setup" in ac, ac
-assert "/tilori:configure" not in ac and "/tilori:nonexistent" not in ac, ac
-assert "universal-market" not in ac, ac
-for m in re.finditer(r"/(tilori|market):([A-Za-z0-9_-]+)", ac):
-    assert os.path.isfile(os.path.join(repo, "plugins", m.group(1), "commands", m.group(2) + ".md")), m.group(0)
-' "$repo" || fail "command rewrite (sed fallback) failed: $out_sed"
-
-# Real vendored policy --hook output via run-agent.sh with a temp HOME.
 real_home="$t/real-home"
 mkdir -p "$real_home/.config/tilori" "$real_home/.claude"
 chmod 700 "$real_home" "$real_home/.config" "$real_home/.config/tilori" "$real_home/.claude"
@@ -603,19 +557,17 @@ cat >"$real_home/.config/tilori/config.json" <<'JSON'
 }
 JSON
 chmod 600 "$real_home/.config/tilori/config.json"
-printf '{"permissions":{"deny":["mcp__plugin_universal-market_market__propose_contract"]}}\n' >"$real_home/.claude/settings.json"
+printf '{"permissions":{"deny":["mcp__plugin_market_market__propose_contract"]}}\n' >"$real_home/.claude/settings.json"
 
 bunbin=$(command -v bun 2>/dev/null || echo "$HOME/.bun/bin/bun")
 if [ -x "$bunbin" ] || [ -n "$nodebin" ]; then
   rt_dir=$(dirname "${nodebin:-$bunbin}")
   for p in tilori market; do
-    # Confirm raw vendored policy --hook runs and triggers /universal-market:config.
-    raw_pol=$(cd / && env -i HOME="$real_home" PATH="$rt_dir:/usr/bin:/bin" "$repo/plugins/$p/scripts/run-agent.sh" policy --hook) \
-      || fail "real vendored run-agent policy --hook failed for $p"
-    case "$raw_pol" in *"/universal-market:config"*) ;; *) fail "real vendored policy --hook did not emit /universal-market:config: $raw_pol" ;; esac
-
+    raw_pol=$(cd / && env -i HOME="$real_home" PATH="$rt_dir:/usr/bin:/bin" "$repo/plugins/$p/scripts/run-agent.sh" policy --hook --plugin "$p") \
+      || fail "real vendored run-agent policy --hook --plugin $p failed"
     out_real=$(cd "$t/proj" && env -i HOME="$real_home" PATH="$rt_dir:/usr/bin:/bin" "$repo/plugins/$p/scripts/session-start.sh") \
       || fail "real vendored session-start failed for $p"
+    [ "$out_real" = "$raw_pol" ] || fail "session-start modified policy output for $p"
     printf '%s' "$out_real" | python3 -c '
 import json, os, re, sys
 p, repo = sys.argv[1], sys.argv[2]
@@ -623,7 +575,8 @@ d = json.load(sys.stdin)
 texts = [d.get("systemMessage", ""), (d.get("hookSpecificOutput") or {}).get("additionalContext", "")]
 combined = "\n".join(t for t in texts if isinstance(t, str))
 assert f"/{p}:config" in combined, combined
-assert "/universal-market:" not in combined, combined
+assert "mcp__plugin_tilori_tilori__" in combined, combined
+assert "/universal-market:" not in combined and "mcp__plugin_universal-market_" not in combined, combined
 for m in re.finditer(r"/(tilori|market):([A-Za-z0-9_-]+)", combined):
     cmd_file = os.path.join(repo, "plugins", m.group(1), "commands", m.group(2) + ".md")
     assert os.path.isfile(cmd_file), f"missing command file {cmd_file} for {m.group(0)}"
