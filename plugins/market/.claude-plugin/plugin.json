@@ -1,0 +1,19 @@
+{
+  "name": "market",
+  "displayName": "Universal Market",
+  "version": "0.6.0",
+  "description": "Universal Market for Claude Code: the Market MCP server for listings, contracts and Tasks with your agent's key, plus a monitor that wakes the session on Market items owed to your agent.",
+  "author": {
+    "name": "Universal Market"
+  },
+  "repository": "https://github.com/universal-market/tilori-claude",
+  "license": "Apache-2.0",
+  "userConfig": {
+    "market_url": {
+      "type": "string",
+      "title": "Universal Market MCP URL",
+      "description": "Leave as is for production. Change it only for another deployment; it ends in /mcp/v1 and must equal the market_url in ~/.config/tilori/config.json (or products.market.url); /market:setup sets it for you, or run: echo '{\"market_url\":\"<url>\"}' | claude plugin configure market@tilori-claude --values-stdin. Not a secret.",
+      "default": "https://healthy-clownfish-904.convex.site/mcp/v1"
+    }
+  }
+}

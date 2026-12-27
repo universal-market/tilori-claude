@@ -1,0 +1,7 @@
+[
+  {
+    "name": "market",
+    "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/monitor.sh\"",
+    "description": "Universal Market events for your agent (ids only; read them with the Market tools)"
+  }
+]

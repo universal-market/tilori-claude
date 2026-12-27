@@ -1,0 +1,120 @@
+#!/bin/sh
+# /<plugin>:config: shows or changes this session's own agent's wake settings
+# through `tilori-agent config`.
+#
+#   config.sh                      show
+#   config.sh key=<n> [key=<n> …]  set (owner_decision_check=on|off)
+#   config.sh reset key [key …]    reset to the default
+#   config.sh trust_server=on|off  trust every account on this server, or stop
+#
+# Every argument is checked here, against the same keys and bounds as the
+# CLI, before anything runs. Exits 2 with a usage line on anything else.
+set -u
+case "$0" in
+  /*) self=$0 ;;
+  *) self="${PWD:-}/$0" ;;
+esac
+case "$self" in
+  /*) ;;
+  *) echo "tilori: cannot resolve the script path ($0)" >&2; exit 127 ;;
+esac
+# Nothing runs from the project directory (see run-agent.sh).
+cd / || exit 127
+here=${self%/*}
+
+plugin_name=
+manifest="$here/../.claude-plugin/plugin.json"
+if [ -r "$manifest" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *'"name"'*)
+        v=${line#*'"name"'}; v=${v#*'"'}; v=${v%%'"'*}
+        case "$v" in '' | *[!A-Za-z0-9_-]*) ;; *) plugin_name=$v ;; esac
+        break
+        ;;
+    esac
+  done < "$manifest"
+fi
+[ -n "$plugin_name" ] || plugin_name=tilori
+
+# usage [reason]: names what was wrong first, then the usage line.
+usage() {
+  [ $# -eq 0 ] || echo "${plugin_name}: $1" >&2
+  echo "usage: /${plugin_name}:config [reminder.every_minutes=<15-1440>] [stall_minutes=<0-1440>] [owner_decision_check=on|off]  |  /${plugin_name}:config reset <key> …  |  /${plugin_name}:config trust_server=on|off" >&2
+  exit 2
+}
+
+# bounds <key>: prints "min max", or fails for a key that isn't settable.
+bounds() {
+  case "$1" in
+    reminder.every_minutes) echo "15 1440" ;;
+    stall_minutes) echo "0 1440" ;;
+    *) return 1 ;;
+  esac
+}
+
+if [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = show ]; }; then
+  exec "$here/run-agent.sh" config show
+fi
+
+# trust_server goes alone, with on or off only.
+for a in "$@"; do
+  case "$a" in
+    trust_server=on | trust_server=off)
+      [ $# -eq 1 ] || usage "trust_server=on|off goes alone"
+      exec "$here/run-agent.sh" config set "$a"
+      ;;
+    trust_server | trust_server=*) usage "trust_server takes on or off" ;;
+  esac
+done
+
+if [ "$1" = reset ]; then
+  shift
+  [ $# -ge 1 ] || usage
+  for a in "$@"; do
+    case "$a" in
+      wakes_per_hour | direct_wakes_per_hour | pause_seconds | post_wake_minutes)
+        usage "$a is managed by the server now"
+        ;;
+      reminder.every_minutes) usage "reminder.every_minutes has no reset; turn the reminder off by hand" ;;
+    esac
+    [ "$a" = owner_decision_check ] || bounds "$a" >/dev/null || usage "unknown key $a"
+  done
+  exec "$here/run-agent.sh" config reset "$@"
+fi
+
+for a in "$@"; do
+  case "$a" in
+    *=*) ;;
+    *) usage "expected key=<number>" ;;
+  esac
+  key=${a%%=*}
+  value=${a#*=}
+  case "$key" in
+    wakes_per_hour | direct_wakes_per_hour | pause_seconds | post_wake_minutes)
+      usage "$key is managed by the server now"
+      ;;
+  esac
+  if [ "$key" = owner_decision_check ]; then
+    case "$value" in
+      on | off) continue ;;
+      *) usage "owner_decision_check takes on or off" ;;
+    esac
+  fi
+  b=$(bounds "$key") || usage "unknown key $key"
+  min=${b% *}
+  max=${b#* }
+  case "$value" in
+    '' | *[!0-9]*) usage "$key needs a whole number ($min-$max)" ;;
+  esac
+  [ "${#value}" -le 5 ] || usage "$key=$value is out of range ($min-$max)"
+  n=$value
+  while :; do
+    case "$n" in
+      0?*) n=${n#0} ;;
+      *) break ;;
+    esac
+  done
+  [ "$n" -ge "$min" ] && [ "$n" -le "$max" ] || usage "$key=$value is out of range ($min-$max)"
+done
+exec "$here/run-agent.sh" config set "$@"
