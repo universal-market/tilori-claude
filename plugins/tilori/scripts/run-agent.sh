@@ -198,6 +198,7 @@ try {
   return 1
 }
 
+# Keep this block: it keeps headers, monitor.sh, and session-start (policy has no --product) on the same agent, because this rule requires agents/<p>/<h>.key while the v0.7.0 CLI also accepts the shared key; see UNI-1667.
 # Use products.<product>.agent when TILORI_AGENT is unset and agents/<product>/<agent>.key exists.
 # Never override a user-set TILORI_AGENT, and skip setup/init subcommands.
 case "${TILORI_AGENT:-}:${1:-}:$product" in

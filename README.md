@@ -205,7 +205,7 @@ under the old names they silently stop applying.
 ### Split plugins: `tilori` and `market`
 
 Tilori and Universal Market are also listed in this marketplace as two separate,
-self-contained plugins (`plugins/tilori` and `plugins/market`, version 0.6.1):
+self-contained plugins (`plugins/tilori` and `plugins/market`, version 0.7.0):
 
 - **`tilori`** (`tilori@tilori-claude`): carries only the `tilori` MCP server,
   the `tilori` and `tilori-setup` skills, `/tilori:setup` and `/tilori:config`,

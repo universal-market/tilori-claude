@@ -32,6 +32,7 @@ for p in tilori market; do
   fi
 
   printf '#!/bin/sh\necho "{\\"Authorization\\":\\"Bearer mcp_sk_dummy_stub\\"}"\n' >"$t/s/scripts/run-agent.sh"
+  chmod +x "$t/s/scripts/run-agent.sh"
   out=$(cd / && env -i HOME="$t/empty" PATH=/usr/bin:/bin CLAUDE_CODE_MCP_SERVER_URL="https://$p.example.test/mcp" "$t/s/scripts/headers.sh" 2>"$t/err")
   [ "$out" = '{"Authorization":"Bearer mcp_sk_dummy_stub"}' ] || fail "$p passthrough (must not add X-UM-Paired): $out"
   [ ! -s "$t/err" ] || fail "$p wrote stderr on key pass: $(cat "$t/err")"
