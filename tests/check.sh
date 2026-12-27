@@ -87,6 +87,7 @@ echo "== provision home"; sh tests/provision-home.sh
 echo "== split plugins"; sh tests/split-plugins.sh
 echo "== split setup"; sh tests/split-setup.sh
 echo "== split handover"; sh tests/split-handover.sh
+echo "== split monitor handle"; sh tests/split-monitor-handle.sh
 echo "== split headers"; sh tests/split-headers.sh
 echo "== old tilori home"; sh tests/old-tilori-home.sh
 echo "== secret scan"
