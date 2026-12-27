@@ -7443,7 +7443,7 @@ import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync2 }
 import { dirname as dirname3, join as join4 } from "path";
 
 // src/version.ts
-var VERSION = "0.6.0";
+var VERSION = "0.6.1";
 
 // src/reminder-gate.ts
 import { spawn as spawn2 } from "child_process";
@@ -23403,7 +23403,9 @@ ${t.usageLaunchEntry}
       it ("watched; last wake 12 min ago (00:40 UTC), acted since; polled directly"),
       or "not watched for \u2026" / "never watched on this machine" with what to
       do, or "blocked on a prompt since HH:MM UTC" while its session waits on
-      a permission or elicitation prompt. Reads only file times in the run
+      a permission or elicitation prompt. When per-product watchers are running,
+      each product gets its own line and an old combined watcher is no longer
+      listed. Reads only file times in the run
       directory. With no keys yet, it says to run init. The router also logs a blocked session once, after
       stall_minutes (default 10, 0 = off) with wakes arriving, and tells the
       session once when its polls have failed that long.
@@ -24674,10 +24676,12 @@ ${rules}` : "");
         return 0;
       }
       case "status": {
+        let config = null;
         let agents = {};
         let serverLine = null;
         try {
           const cfg = loadConfig();
+          config = cfg;
           agents = cfg.agents ?? {};
           const tUrl = cfg.products?.tilori?.url ?? cfg.url;
           const mUrl = cfg.products?.market?.url ?? cfg.market_url;
@@ -24705,6 +24709,14 @@ ${rules}` : "");
           market: socketIdentity(socketPath("market")) !== null
         };
         const hasWatchFiles = (w, p) => w.attempting !== null || w.watching !== null || w.woke !== null || w.rejected != null || p !== null;
+        const isWatchedNow = (w) => w.watching !== null && now - w.watching < WATCHED_MS;
+        const configuredProducts = config ? ["tilori", "market"].filter((p) => {
+          try {
+            return productEndpoint(config, p) !== null;
+          } catch {
+            return false;
+          }
+        }) : [];
         for (const handle of handles) {
           let stall;
           try {
@@ -24720,7 +24732,12 @@ ${rules}` : "");
             w: watchSignal(handle, undefined, routerByProduct[product], product),
             p: readPushSignal(handle, undefined, product)
           })).filter((x) => hasWatchFiles(x.w, x.p));
-          if (combinedHasFiles || perProduct.length === 0) {
+          const productsCovered = configuredProducts.length > 0 && configuredProducts.every((p) => {
+            const entry = perProduct.find((x) => x.product === p);
+            return entry !== undefined && isWatchedNow(entry.w);
+          });
+          const skipCombined = productsCovered && !isWatchedNow(combined.w);
+          if ((combinedHasFiles || perProduct.length === 0) && !skipCombined) {
             console.log(statusLine(handle, prompt, combined.w, {
               now,
               stallMinutes: stall,
