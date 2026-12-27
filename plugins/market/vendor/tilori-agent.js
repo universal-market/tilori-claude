@@ -7475,7 +7475,7 @@ import { existsSync as existsSync2, lstatSync as lstatSync2, readdirSync, readFi
 import { dirname as dirname3, join as join4 } from "path";
 
 // src/version.ts
-var VERSION = "0.7.0";
+var VERSION = "0.7.1";
 
 // src/reminder-gate.ts
 import { spawn as spawn2 } from "child_process";
@@ -8993,6 +8993,10 @@ class PushStream {
   #steadied = true;
   #failures = 0;
   #lastEventId;
+  #unplannedReconnect = false;
+  #attemptCtl = null;
+  #fallbackUntil = null;
+  #fallbackSleepCtl = null;
   constructor(options, hooks) {
     this.hooks = hooks;
     this.#o = {
@@ -9015,11 +9019,27 @@ class PushStream {
   get lastEventId() {
     return this.#lastEventId;
   }
-  #set(state, next) {
+  #set(state, next, reason) {
     const now = this.#o.now();
-    const since = state === "down" ? this.#lostAt : state === this.#status.state ? this.#status.since : now;
-    this.#status = { state, since, ...next !== undefined ? { next } : {} };
+    const since = state === "down" ? this.#lostAt : state === this.#status.state && reason === this.#status.reason ? this.#status.since : now;
+    this.#status = {
+      state,
+      since,
+      ...next !== undefined ? { next } : {},
+      ...reason !== undefined ? { reason } : {}
+    };
     this.hooks.status(this.#status);
+  }
+  enterFallback(until) {
+    this.#fallbackUntil = until;
+    this.#attemptCtl?.abort();
+  }
+  resumeFromFallback() {
+    this.#fallbackUntil = null;
+    if (this.#status.state === "poll-only" && this.#status.reason === "silent") {
+      this.#set("connecting");
+    }
+    this.#fallbackSleepCtl?.abort();
   }
   #backoff() {
     const base = Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** Math.max(0, this.#failures - 1));
@@ -9028,23 +9048,63 @@ class PushStream {
   async run(signal) {
     this.hooks.status(this.#status);
     while (!signal.aborted) {
-      const ended = await this.#attempt(signal);
+      const attemptCtl = new AbortController;
+      this.#attemptCtl = attemptCtl;
+      const onStop = () => attemptCtl.abort();
+      signal.addEventListener("abort", onStop, { once: true });
+      let ended;
+      try {
+        ended = this.#fallbackUntil !== null ? { kind: "fallback" } : await this.#attempt(attemptCtl.signal, signal);
+      } finally {
+        signal.removeEventListener("abort", onStop);
+        if (this.#attemptCtl === attemptCtl)
+          this.#attemptCtl = null;
+      }
       if (signal.aborted)
         return;
       const now = this.#o.now();
       let wait;
-      if (ended.kind === "planned") {
+      if (ended.kind === "fallback") {
+        const until = this.#fallbackUntil ?? now + 30 * 60000;
+        this.#failures = 0;
+        this.#lostAt = 0;
+        this.#saidDown = false;
+        this.#unplannedReconnect = false;
+        this.#set("poll-only", until, "silent");
+        const sleepCtl = new AbortController;
+        this.#fallbackSleepCtl = sleepCtl;
+        const onSleepStop = () => sleepCtl.abort();
+        signal.addEventListener("abort", onSleepStop, { once: true });
+        try {
+          const remaining = Math.max(0, until - this.#o.now());
+          if (remaining > 0 && !sleepCtl.signal.aborted) {
+            await this.#o.sleep(remaining, sleepCtl.signal);
+          }
+        } finally {
+          signal.removeEventListener("abort", onSleepStop);
+          if (this.#fallbackSleepCtl === sleepCtl)
+            this.#fallbackSleepCtl = null;
+          this.#fallbackUntil = null;
+        }
+        if (!signal.aborted && this.#status.state === "poll-only" && this.#status.reason === "silent") {
+          this.#set("connecting");
+        }
+        continue;
+      } else if (ended.kind === "planned") {
+        this.#unplannedReconnect = false;
         wait = Math.max(PLANNED_MIN_MS, Math.min(ended.retryMs ?? 0, 1e4)) + Math.round(PLANNED_JITTER_MS * this.#o.random());
       } else if (ended.kind === "poll-only") {
         this.#failures = 0;
         this.#lostAt = 0;
         this.#saidDown = false;
+        this.#unplannedReconnect = false;
         wait = POLL_ONLY_REPROBE_MS;
         if (this.#status.state !== "poll-only") {
           this.hooks.log(`push unavailable on this server (${ended.reason}); re-probing in 60 min`);
         }
         this.#set("poll-only", now + wait);
       } else {
+        this.#unplannedReconnect = true;
         if (!this.#lostAt)
           this.#lostAt = now;
         if (ended.kind === "refused") {
@@ -9086,7 +9146,7 @@ class PushStream {
     this.#saidDown = true;
     this.hooks.down(this.#lostAt);
   }
-  async#attempt(signal) {
+  async#attempt(signal, outerSignal) {
     let res;
     try {
       const { ticket, url } = await this.#mint(signal);
@@ -9106,13 +9166,15 @@ class PushStream {
         throw new Failed(`gateway redirect (${res.status || "opaque"})`);
       }
     } catch (cause) {
+      if (this.#fallbackUntil !== null && !outerSignal.aborted)
+        return { kind: "fallback" };
       if (cause instanceof PollOnly)
         return { kind: "poll-only", reason: cause.reason };
       if (cause instanceof Refused)
         return { kind: "refused", why: cause.message };
       if (cause instanceof Failed)
         return { kind: "failed", why: cause.message, retryMs: cause.retryMs };
-      return { kind: "failed", why: signal.aborted ? "stopped" : "network error" };
+      return { kind: "failed", why: outerSignal.aborted ? "stopped" : "network error" };
     }
     if (res.status === 403) {
       const code = await res.json().then((b) => typeof b?.code === "string" ? b.code : "").catch(() => "");
@@ -9128,10 +9190,12 @@ class PushStream {
     }
     const opened = this.#o.now();
     const back = this.#saidDown;
+    const unplanned = this.#unplannedReconnect;
+    this.#unplannedReconnect = false;
     this.#openedAt = opened;
     this.#steadied = false;
     this.#set("live");
-    this.hooks.connected(back);
+    this.hooks.connected(back, { unplanned });
     this.hooks.alive();
     let retryMs;
     let broke = false;
@@ -9140,7 +9204,9 @@ class PushStream {
     } catch {
       broke = true;
     }
-    if (signal.aborted)
+    if (this.#fallbackUntil !== null && !outerSignal.aborted)
+      return { kind: "fallback" };
+    if (outerSignal.aborted)
       return { kind: "planned" };
     const lived = this.#o.now() - opened;
     this.#steady();
@@ -9330,7 +9396,12 @@ function writePushSignal(dir, handle, s, product) {
   const path = join6(dir, signalFile("push", handle, product));
   const fd = openSync2(path, constants3.O_WRONLY | constants3.O_CREAT | constants3.O_TRUNC | (constants3.O_NOFOLLOW ?? 0), 384);
   try {
-    writeSync(fd, JSON.stringify({ state: s.state, since: s.since, ...s.next !== undefined ? { next: s.next } : {} }));
+    writeSync(fd, JSON.stringify({
+      state: s.state,
+      since: s.since,
+      ...s.next !== undefined ? { next: s.next } : {},
+      ...s.reason !== undefined ? { reason: s.reason } : {}
+    }));
   } finally {
     closeSync2(fd);
   }
@@ -9407,6 +9478,7 @@ function readSubsSignal(handle, dir = activityDir()) {
   }
 }
 var PUSH_STATES = new Set(["connecting", "live", "reconnecting", "down", "refused", "poll-only"]);
+var PUSH_REASON_RE = /^[a-z0-9_-]{1,32}$/;
 function readPushSignal(handle, dir = activityDir(), product) {
   if (!HANDLE_RE.test(handle))
     return null;
@@ -9424,6 +9496,7 @@ function readPushSignal(handle, dir = activityDir(), product) {
       state: raw.state,
       since: raw.since,
       ...Number.isInteger(raw.next) ? { next: raw.next } : {},
+      ...typeof raw.reason === "string" && PUSH_REASON_RE.test(raw.reason) ? { reason: raw.reason } : {},
       at: st.mtimeMs
     };
   } catch {
@@ -9447,7 +9520,7 @@ function pushChip(s, now = Date.now()) {
     case "refused":
       return "push refused \xB7 access";
     case "poll-only":
-      return "polling \xB7 no push on this server";
+      return s.reason === "silent" ? "push silent; polling" : "polling \xB7 no push on this server";
   }
 }
 function mtime(path) {
@@ -9482,9 +9555,12 @@ function promptSignal(handle, dir = activityDir()) {
 }
 var clock = (ms) => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
 var WATCHED_MS = 120000;
+function activityAt(handle, dir = activityDir()) {
+  return HANDLE_RE.test(handle) ? mtime(join6(dir, signalFile("activity", handle))) : null;
+}
 function watchSignal(handle, dir = activityDir(), router = false, product) {
   const at = (kind, prod) => HANDLE_RE.test(handle) ? mtime(join6(dir, signalFile(kind, handle, prod))) : null;
-  const activity = at("activity");
+  const activity = activityAt(handle, dir);
   return {
     attempting: at("attempting", product),
     watching: at("watching", product),
@@ -20189,6 +20265,8 @@ var POSTS_LEFT_MS = 60000;
 var POSTS_LOW = 100;
 var POLL_FLOOR_MS = 60000;
 var POLL_BACKOFF_MAX_MS = 10 * 60000;
+var BACKSTOP_MS = 60 * 60000;
+var FALLBACK_MS = 30 * 60000;
 function notificationItemKey(item) {
   if (typeof item === "string" || typeof item === "number")
     return String(item);
@@ -20219,6 +20297,22 @@ function mergeNotifications(...responses) {
 }
 function notificationSetKey(items) {
   return JSON.stringify([...new Set(items.map(notificationItemKey))].sort());
+}
+function parseWakeSignalKey(key) {
+  if (!key)
+    return null;
+  const m = /^(\d+):(\d+):(\d+):(\d+):(\d+)$/.exec(key);
+  if (!m)
+    return null;
+  const retracted = Number(m[5]);
+  return {
+    type: "wake",
+    seq: Number(m[1]),
+    action_required: Number(m[2]),
+    new: Number(m[3]),
+    informational: Number(m[4]),
+    ...retracted ? { retracted: 1 } : {}
+  };
 }
 function sleep(ms, signal, kick) {
   if (ms <= 0 || signal?.aborted)
@@ -20308,6 +20402,14 @@ class Router {
         pollFailures: 0,
         lastPollKey: null,
         pollSeq: 0,
+        lastPushFrame: parseWakeSignalKey(seedKey),
+        knownPollKeys: new Set,
+        backstopAt: 0,
+        backstopResetAt: 0,
+        reconnectCheckPending: false,
+        reconnectCheckAt: 0,
+        lastCheckAt: -Infinity,
+        fallbackUntil: 0,
         stats: { wakes: 0, reminders: 0 },
         profile: { at: -Infinity, value: { postsLeft: null, toolsHash: null, askOwner: null } },
         blocked: { since: 0, wakes: 0, logged: false }
@@ -20388,11 +20490,23 @@ class Router {
       ...product === "market" && options.pollOnlyOn404 === undefined ? { pollOnlyOn404: true } : {}
     }, {
       frame: (signal, id) => this.#onFrame(st, signal, id),
-      connected: (back) => {
+      connected: (back, info) => {
         if (back && !st.pushBack)
           st.pushBack = true;
         this.#log(`[${handle}] push stream open${back ? " again" : ""}`);
         st.aliveAt = Date.now();
+        const now = this.#now();
+        if (info?.unplanned) {
+          if (!st.reconnectCheckPending && now - st.lastCheckAt >= POLL_FLOOR_MS) {
+            st.reconnectCheckPending = true;
+            st.reconnectCheckAt = 0;
+          }
+          this.#resetBackstop(st, now);
+          this.#wake(st);
+        } else if (st.backstopAt === 0) {
+          this.#resetBackstop(st, now);
+          this.#wake(st);
+        }
         this.#signal(handle, "watching", product);
         this.#pushStatus(handle, st.stream.status, product);
       },
@@ -20419,16 +20533,24 @@ class Router {
           this.#signal(handle, "rejected", product);
         if (s.state === "poll-only") {
           st.pushBack = false;
+          st.backstopAt = 0;
           if (prev !== "poll-only")
             this.#wake(st);
         } else if (prev === "poll-only") {
           st.lastPollKey = null;
+          st.fallbackUntil = 0;
         }
       },
       log: (m) => this.#log(`[${handle}] ${m}`)
     });
   }
   #onFrame(st, signal, id) {
+    if (signal.seq >= 0) {
+      st.lastPushFrame = signal;
+      if (st.stream.status.state === "live") {
+        this.#resetBackstop(st);
+      }
+    }
     const key = wakeSignalKey(signal);
     if (key === st.lastSignalKey)
       return;
@@ -20509,6 +20631,10 @@ class Router {
         continue;
       }
       if (!st.held) {
+        if (st.fallbackUntil > 0 && this.#now() >= st.fallbackUntil) {
+          st.fallbackUntil = 0;
+          st.stream.resumeFromFallback();
+        }
         const due = st.cfg.reminder ? st.reminderAt - this.#now() : Infinity;
         if (due <= 0) {
           await this.#remind(st, signal);
@@ -20516,16 +20642,38 @@ class Router {
         }
         if (st.stream.status.state === "poll-only") {
           this.#pushStatus(handle, st.stream.status, st.cfg.product);
-          if (this.#now() >= st.pollAt) {
+          if (this.#now() >= st.pollAt && (st.fallbackUntil === 0 || this.#now() < st.fallbackUntil)) {
             await this.#pollNotifications(st, signal);
             if (signal.aborted)
               return;
             if (st.held || st.pendingRetractSeq !== null)
               continue;
           }
+        } else if (st.stream.status.state === "live") {
+          this.#refreshActivityBackstop(st);
+          if (st.reconnectCheckPending && this.#now() >= st.reconnectCheckAt) {
+            await this.#checkLiveNotifications(st, signal, "reconnect");
+            if (signal.aborted)
+              return;
+            if (st.held || st.pendingRetractSeq !== null || st.stream.status.state !== "live")
+              continue;
+          } else if (st.backstopAt > 0 && this.#now() >= st.backstopAt) {
+            await this.#checkLiveNotifications(st, signal, "backstop");
+            if (signal.aborted)
+              return;
+            if (st.held || st.pendingRetractSeq !== null || st.stream.status.state !== "live")
+              continue;
+          }
         }
-        const remDue = st.cfg.reminder ? st.reminderAt - this.#now() : Infinity;
-        await sleep(Math.min(60000, remDue), signal, st.kick.promise);
+        const now = this.#now();
+        const remDue = st.cfg.reminder ? st.reminderAt - now : Infinity;
+        let stateDue = Infinity;
+        if (st.stream.status.state === "poll-only") {
+          stateDue = Math.min(st.pollAt - now, st.fallbackUntil > 0 ? st.fallbackUntil - now : Infinity);
+        } else if (st.stream.status.state === "live") {
+          stateDue = Math.min(st.reconnectCheckPending ? st.reconnectCheckAt - now : Infinity, st.backstopAt > 0 ? st.backstopAt - now : Infinity);
+        }
+        await sleep(Math.max(0, Math.min(60000, remDue, stateDue)), signal, st.kick.promise);
         continue;
       }
       const wait = st.retryAt - Date.now();
@@ -20634,6 +20782,8 @@ class Router {
       this.#signal(handle, "woke", st.cfg.product);
       if (st.cfg.reminder?.onlyWhenIdle)
         st.reminderAt = this.#now() + st.cfg.reminder.everyMs;
+      if (st.stream.status.state === "live")
+        this.#resetBackstop(st);
       st.stats.wakes++;
       this.#noteBlocked(st);
       this.#log(`[${handle}] woke ${injector.kind} (${sent.signal.action_required} item${sent.signal.action_required === 1 ? "" : "s"})`);
@@ -20652,9 +20802,42 @@ class Router {
       this.#log(`[${handle}] ${prefix} failed${status}${retryNote}`);
     }
   }
-  async#pollNotifications(st, signal) {
+  #resetBackstop(st, at = this.#now()) {
+    st.backstopResetAt = at;
+    st.backstopAt = at + BACKSTOP_MS;
+  }
+  #refreshActivityBackstop(st) {
+    if (this.#signalDir === undefined || st.backstopAt === 0)
+      return;
+    const act = activityAt(st.cfg.handle, this.#signalDir);
+    const now = this.#now();
+    if (act !== null && act > st.backstopResetAt && act <= now) {
+      this.#resetBackstop(st, act);
+    }
+  }
+  #hasUnannouncedItems(st, items) {
+    const announcedCount = st.lastPushFrame && !st.lastPushFrame.retracted ? st.lastPushFrame.action_required : 0;
+    const unseen = items.filter((item) => !st.knownPollKeys.has(notificationItemKey(item)));
+    return items.length > announcedCount && unseen.length > 0;
+  }
+  #emitSyntheticWake(st, items) {
+    st.knownPollKeys = new Set(items.map(notificationItemKey));
+    st.lastPushFrame = null;
+    const key = notificationSetKey(items);
+    if (key === st.lastPollKey)
+      return;
+    st.lastPollKey = key;
+    st.pollSeq--;
+    this.#onFrame(st, {
+      type: "wake",
+      seq: st.pollSeq,
+      action_required: items.length,
+      new: items.length,
+      informational: 0
+    });
+  }
+  async#fetchNotifications(st, signal, expectedState) {
     const { handle, product } = st.cfg;
-    st.pollAt = this.#now() + POLL_FLOOR_MS;
     this.#signal(handle, "attempting", product);
     const marketClient = st.cfg.market && typeof st.cfg.market === "object" ? st.cfg.market.client : undefined;
     const calls = [];
@@ -20670,8 +20853,11 @@ class Router {
       }
     }
     const settled = await Promise.allSettled(calls.map((c) => c.promise));
-    if (signal.aborted || st.stream.status.state !== "poll-only")
-      return;
+    if (signal.aborted)
+      return null;
+    st.lastCheckAt = this.#now();
+    if (st.stream.status.state !== expectedState)
+      return null;
     const results = [];
     const failures = [];
     for (let i = 0;i < settled.length; i++) {
@@ -20688,13 +20874,12 @@ class Router {
       const backoff = Math.min(POLL_BACKOFF_MAX_MS, POLL_FLOOR_MS * 2 ** st.pollFailures);
       const retryAfterMs = failures.reduce((max, f) => Math.max(max, f.cause instanceof ToolRefused ? f.cause.retryAfterMs ?? 0 : 0), 0);
       const delay = Math.max(backoff, retryAfterMs);
-      st.pollAt = this.#now() + delay;
       if (failures.some((f) => f.cause instanceof KeyRejected))
         this.#signal(handle, "rejected", product);
       for (let i = 0;i < failures.length; i++) {
         this.#logPollError(handle, calls.length === 1 ? "" : failures[i].label, failures[i].cause, i === 0 ? delay : undefined);
       }
-      return;
+      return { ok: false, delay };
     }
     for (const f of failures) {
       this.#logPollError(handle, f.label, f.cause);
@@ -20705,9 +20890,61 @@ class Router {
       st.pollFailures = 0;
       this.#signal(handle, "watching", product);
     }
-    st.pollAt = this.#now() + POLL_FLOOR_MS;
-    const items = mergeNotifications(...results);
+    return { ok: true, items: mergeNotifications(...results) };
+  }
+  async#checkLiveNotifications(st, signal, kind) {
+    if (kind === "reconnect" && this.#now() - st.lastCheckAt < POLL_FLOOR_MS) {
+      st.reconnectCheckPending = false;
+      st.reconnectCheckAt = 0;
+      return;
+    }
+    const res = await this.#fetchNotifications(st, signal, "live");
+    if (!res)
+      return;
+    if (!res.ok) {
+      if (kind === "reconnect")
+        st.reconnectCheckAt = this.#now() + res.delay;
+      else
+        st.backstopAt = this.#now() + res.delay;
+      return;
+    }
+    if (kind === "reconnect") {
+      st.reconnectCheckPending = false;
+      st.reconnectCheckAt = 0;
+    }
+    this.#resetBackstop(st);
+    const { items } = res;
     if (items.length === 0) {
+      st.knownPollKeys.clear();
+      st.lastPushFrame = null;
+      return;
+    }
+    if (!this.#hasUnannouncedItems(st, items))
+      return;
+    this.#emitSyntheticWake(st, items);
+    if (kind === "backstop") {
+      this.#log(`[${st.cfg.handle}] push stream silent, falling back`);
+      const until = this.#now() + FALLBACK_MS;
+      st.fallbackUntil = until;
+      st.pollAt = this.#now() + POLL_FLOOR_MS;
+      st.backstopAt = 0;
+      st.stream.enterFallback(until);
+    }
+  }
+  async#pollNotifications(st, signal) {
+    st.pollAt = this.#now() + POLL_FLOOR_MS;
+    const res = await this.#fetchNotifications(st, signal, "poll-only");
+    if (!res)
+      return;
+    if (!res.ok) {
+      st.pollAt = this.#now() + res.delay;
+      return;
+    }
+    st.pollAt = this.#now() + POLL_FLOOR_MS;
+    const { items } = res;
+    if (items.length === 0) {
+      st.knownPollKeys.clear();
+      st.lastPushFrame = null;
       if (st.lastPollKey !== null) {
         st.lastPollKey = null;
         this.#onFrame(st, {
@@ -20721,18 +20958,7 @@ class Router {
       }
       return;
     }
-    const key = notificationSetKey(items);
-    if (key === st.lastPollKey)
-      return;
-    st.lastPollKey = key;
-    st.pollSeq--;
-    this.#onFrame(st, {
-      type: "wake",
-      seq: st.pollSeq,
-      action_required: items.length,
-      new: items.length,
-      informational: 0
-    });
+    this.#emitSyntheticWake(st, items);
   }
   async#deliverWithSlowLog(handle, injector, wake) {
     let slowTimer;
