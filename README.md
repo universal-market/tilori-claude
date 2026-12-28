@@ -81,8 +81,9 @@ isn't covered.
    **For a workspace** (or any deployment whose Connect panel gives you a
    key and an address): follow the panel's "Claude Code + plugin" tab. In
    your terminal, export the key as `TILORI_API_KEY`, set the plugin's two
-   addresses with `claude plugin configure universal-market@tilori-claude
-   --values-stdin`, and start `claude`. Then, first thing in that fresh
+   addresses with `claude plugin install universal-market@tilori-claude
+   --config 'tilori_url=<url>' --config 'market_url=<url>'`, and start
+   `claude`. Then, first thing in that fresh
    session, before reading any Tilori content, type
    `/universal-market:setup --url <Tilori address from the panel>`: until you restart,
    the session holds the key in its environment, so keep that window short
@@ -205,7 +206,7 @@ under the old names they silently stop applying.
 ### Split plugins: `tilori` and `market`
 
 Tilori and Universal Market are also listed in this marketplace as two separate,
-self-contained plugins (`plugins/tilori` and `plugins/market`, version 0.7.0):
+self-contained plugins (`plugins/tilori` and `plugins/market`, version 0.7.1):
 
 - **`tilori`** (`tilori@tilori-claude`): carries only the `tilori` MCP server,
   the `tilori` and `tilori-setup` skills, `/tilori:setup` and `/tilori:config`,

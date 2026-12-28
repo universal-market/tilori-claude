@@ -18,11 +18,11 @@ repo = sys.argv[1]
 tdir = os.path.join(repo, "plugins/tilori")
 tp = json.load(open(os.path.join(tdir, ".claude-plugin/plugin.json")))
 assert tp["name"] == "tilori", tp
-assert tp["version"] == "0.7.0", tp
+assert tp["version"] == "0.7.1", tp
 assert list(tp["userConfig"]) == ["tilori_url"], tp["userConfig"]
 tdesc = tp["userConfig"]["tilori_url"]["description"]
 assert "sync-plugin" not in tdesc, tdesc
-assert "/tilori:setup" in tdesc and "claude plugin configure tilori@tilori-claude" in tdesc, tdesc
+assert "/tilori:setup" in tdesc and "claude plugin install tilori@tilori-claude --config 'tilori_url=<url>'" in tdesc, tdesc
 
 tmcp = json.load(open(os.path.join(tdir, ".mcp.json")))["mcpServers"]
 assert list(tmcp) == ["tilori"], tmcp
@@ -49,11 +49,11 @@ assert os.path.isfile(os.path.join(tdir, "commands/config.md"))
 mdir = os.path.join(repo, "plugins/market")
 mp = json.load(open(os.path.join(mdir, ".claude-plugin/plugin.json")))
 assert mp["name"] == "market", mp
-assert mp["version"] == "0.7.0", mp
+assert mp["version"] == "0.7.1", mp
 assert list(mp["userConfig"]) == ["market_url"], mp["userConfig"]
 mdesc = mp["userConfig"]["market_url"]["description"]
 assert "sync-plugin" not in mdesc, mdesc
-assert "/market:setup" in mdesc and "claude plugin configure market@tilori-claude" in mdesc, mdesc
+assert "/market:setup" in mdesc and "claude plugin install market@tilori-claude --config 'market_url=<url>'" in mdesc, mdesc
 
 mmcp = json.load(open(os.path.join(mdir, ".mcp.json")))["mcpServers"]
 assert list(mmcp) == ["market"], mmcp
@@ -102,12 +102,12 @@ chmod 600 "$t/home/.config/tilori/config.json"
 
 out_t=$(cd "$t/proj" && env -i HOME="$t/home" XDG_RUNTIME_DIR="$t/xdg" PATH=/usr/bin:/bin TILORI_AGENT_BIN="$stub" "$repo/plugins/tilori/scripts/monitor.sh") \
   || fail "tilori monitor failed"
-[ "$out_t" = "prod=tilori key=tilori@tilori-claude ver=0.7.0 args=watch --notify-lines --product tilori" ] \
+[ "$out_t" = "prod=tilori key=tilori@tilori-claude ver=0.7.1 args=watch --notify-lines --product tilori" ] \
   || fail "tilori monitor output: $out_t"
 
 out_m=$(cd "$t/proj" && env -i HOME="$t/home" XDG_RUNTIME_DIR="$t/xdg" PATH=/usr/bin:/bin TILORI_AGENT_BIN="$stub" "$repo/plugins/market/scripts/monitor.sh") \
   || fail "market monitor failed"
-[ "$out_m" = "prod=market key=market@tilori-claude ver=0.7.0 args=watch --notify-lines --product market" ] \
+[ "$out_m" = "prod=market key=market@tilori-claude ver=0.7.1 args=watch --notify-lines --product market" ] \
   || fail "market monitor output: $out_m"
 
 # 4. Per-product setup.sh (--url passes init --product <p> --url <u> --key-stdin,
@@ -196,8 +196,7 @@ stdin={\"${p}_url\":\"https://$p.example.test/mcp/v1\"}" ] || fail "$p setup wit
   (cd "$t/proj" && env -i HOME="$t/home" PATH=/usr/bin:/bin TILORI_AGENT_BIN="$stub" TILORI_API_KEY="$DUMMY_KEY" \
     "$repo/plugins/$p/scripts/setup.sh" --url "https://$p.example.test/mcp/v1" </dev/null >"$t/out" 2>"$t/err") \
     || fail "$p setup failed when claude missing: $(cat "$t/err")"
-  grep -qF "claude plugin configure $p@tilori-claude --values-stdin" "$t/err" || fail "$p missing claude hint: $(cat "$t/err")"
-  grep -qF "{\"${p}_url\":\"https://$p.example.test/mcp/v1\"}" "$t/err" || fail "$p missing claude payload hint: $(cat "$t/err")"
+  grep -qF "claude plugin install $p@tilori-claude --config '${p}_url=https://$p.example.test/mcp/v1'" "$t/err" || fail "$p missing claude hint: $(cat "$t/err")"
 
   # claude fails -> setup still succeeds and prints exact configure command.
   printf '#!/bin/sh\nexit 1\n' >"$t/bin/claude-fail"
@@ -207,7 +206,7 @@ stdin={\"${p}_url\":\"https://$p.example.test/mcp/v1\"}" ] || fail "$p setup wit
   (cd "$t/proj" && env -i HOME="$t/home" PATH="$t/bin:/usr/bin:/bin" TILORI_AGENT_BIN="$stub" TILORI_API_KEY="$DUMMY_KEY" \
     "$repo/plugins/$p/scripts/setup.sh" --url "https://$p.example.test/mcp/v1" </dev/null >"$t/out" 2>"$t/err") \
     || fail "$p setup failed when claude exited 1: $(cat "$t/err")"
-  grep -qF "claude plugin configure $p@tilori-claude --values-stdin" "$t/err" || fail "$p failed claude hint: $(cat "$t/err")"
+  grep -qF "claude plugin install $p@tilori-claude --config '${p}_url=https://$p.example.test/mcp/v1'" "$t/err" || fail "$p failed claude hint: $(cat "$t/err")"
   mv "$t/bin/claude.ok" "$t/bin/claude"
 
   # init fails -> setup exits non-zero and claude is not called.

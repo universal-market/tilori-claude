@@ -28,7 +28,7 @@ for p in tilori market; do
   ! grep -q "sync-plugin" "$t/err" || fail "$p headers hint still mentions sync-plugin: $(cat "$t/err")"
   if [ "$p" = market ]; then
     grep -q "/market:setup" "$t/err" || fail "market headers hint missing /market:setup: $(cat "$t/err")"
-    grep -q "claude plugin configure market@tilori-claude --values-stdin" "$t/err" || fail "market headers hint missing claude plugin configure: $(cat "$t/err")"
+    grep -q "claude plugin install market@tilori-claude --config 'market_url=<url>'" "$t/err" || fail "market headers hint missing claude plugin install: $(cat "$t/err")"
   fi
 
   printf '#!/bin/sh\necho "{\\"Authorization\\":\\"Bearer mcp_sk_dummy_stub\\"}"\n' >"$t/s/scripts/run-agent.sh"

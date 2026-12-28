@@ -174,7 +174,7 @@ configure_plugin_url() {
     fi
   fi
   echo "Couldn't set the ${plugin_name} plugin's URL option. Run this in a terminal, then restart Claude Code:" >&2
-  echo "  echo '${payload}' | claude plugin configure ${plugin_id} --values-stdin" >&2
+  echo "  claude plugin install ${plugin_id} --config '${opt_key}=${cfg_url}'" >&2
   return 0
 }
 
