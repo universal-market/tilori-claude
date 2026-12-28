@@ -13,7 +13,7 @@
       "type": "string",
       "title": "Universal Market MCP URL",
       "description": "Leave as is for production. Change it only for another deployment; it ends in /mcp/v1 and must equal the market_url in ~/.config/tilori/config.json (or products.market.url); /market:setup sets it for you, or run: claude plugin install market@tilori-claude --config 'market_url=<url>'. Not a secret.",
-      "default": "https://healthy-clownfish-904.convex.site/mcp/v1"
+      "default": "https://universalmarket.ai/mcp/v1"
     }
   }
 }

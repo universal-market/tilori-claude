@@ -92,6 +92,7 @@ echo "== split monitor handle"; sh tests/split-monitor-handle.sh
 echo "== split headers"; sh tests/split-headers.sh
 echo "== split v0.7.0"; sh tests/split-v070.sh
 echo "== old tilori home"; sh tests/old-tilori-home.sh
+echo "== old market home"; sh tests/old-market-home.sh
 echo "== secret scan"
 # Prints file:line only, never the matched text (CI logs are readable by
 # anyone with repo access).
