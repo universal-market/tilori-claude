@@ -109,4 +109,26 @@ done
 [ ! -e "$log" ] || fail "partial trust_server run"
 [ "$(reason trust_server=yes)" = "tilori: trust_server takes on or off" ] || fail "trust reason: $(reason trust_server=yes)"
 [ ! -e "$t/evil" ] || fail "ran a command from the project directory"
+
+# All three plugins mark /<plugin>:config as user-only (disable-model-invocation: true)
+# in their YAML frontmatter.
+python3 - "$PWD" <<'PY' || fail "commands/config.md frontmatter missing disable-model-invocation: true"
+import os, sys
+
+repo = sys.argv[1]
+for plugin in ("tilori", "market", "universal-market"):
+    path = os.path.join(repo, "plugins", plugin, "commands", "config.md")
+    with open(path, encoding="utf-8") as f:
+        lines = [line.rstrip("\r\n") for line in f]
+    assert lines and lines[0] == "---", f"{path}: missing opening frontmatter delimiter"
+    try:
+        end = lines.index("---", 1)
+    except ValueError:
+        raise AssertionError(f"{path}: missing closing frontmatter delimiter")
+    frontmatter = lines[1:end]
+    assert "disable-model-invocation: true" in frontmatter, (
+        f"{path}: frontmatter lacks disable-model-invocation: true: {frontmatter}"
+    )
+PY
+
 echo "config-command: ok"

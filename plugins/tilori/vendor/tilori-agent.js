@@ -7555,7 +7555,7 @@ import { existsSync as existsSync2, lstatSync as lstatSync2, readdirSync, readFi
 import { dirname as dirname3, join as join4 } from "path";
 
 // src/version.ts
-var VERSION = "0.7.3";
+var VERSION = "0.7.4";
 
 // src/reminder-gate.ts
 import { spawn as spawn2 } from "child_process";
@@ -22466,6 +22466,51 @@ async function checkStatus(p, o = {}) {
   }
   return { kind: "claimed", handle, tilori, market };
 }
+async function probePendingKey(p, o) {
+  let origin;
+  let tilori;
+  try {
+    origin = new URL(p.origin);
+    tilori = buildMcpUrl(p.origin);
+  } catch {
+    return { kind: "unusable", why: "its server URLs are not MCP endpoints" };
+  }
+  if (!allowedUrl(tilori, origin) || tilori.origin !== origin.origin) {
+    return { kind: "unusable", why: "its server URLs are not https" };
+  }
+  const client = new TiloriAgentClient({ url: tilori, apiKey: p.api_key, logger: o.log, fetch: o.fetch });
+  try {
+    const res = await client.call("get_my_profile", {}, { signal: o.signal, timeout: o.ownerTimeoutMs ?? OWNER_TIMEOUT_MS });
+    let handle;
+    try {
+      handle = setupHandle(String(res?.profile?.handle ?? ""));
+    } catch {
+      return { kind: "unusable", why: "the handle in it is invalid" };
+    }
+    const rawOwner = res?.profile?.username;
+    const owner = typeof rawOwner === "string" && USERNAME.test(rawOwner) && rawOwner.length >= 3 && rawOwner.length <= 20 ? rawOwner : null;
+    return { kind: "claimed", handle, tilori, owner };
+  } catch (cause) {
+    const rawStatus = cause?.status ?? cause?.code;
+    const httpStatus = typeof rawStatus === "number" && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : undefined;
+    if (cause instanceof KeyRejected || isUnauthorized(cause) || httpStatus === 401 || httpStatus === 403) {
+      return { kind: "gone" };
+    }
+    if (o.signal?.aborted || cause?.name === "AbortError") {
+      return { kind: "retry", why: "stopped" };
+    }
+    if (cause?.name === "TimeoutError" || rawStatus === -32001 || cause instanceof Error && /timed out/i.test(cause.message)) {
+      return { kind: "retry", why: "no answer in time" };
+    }
+    if (httpStatus === 429)
+      return { kind: "retry", why: "rate limited" };
+    if (httpStatus !== undefined)
+      return { kind: "retry", why: `HTTP ${httpStatus}` };
+    return { kind: "retry", why: "unreachable" };
+  } finally {
+    await client.close();
+  }
+}
 function formatClaimLifetime(expiresAt, now = Date.now()) {
   const remaining = Date.parse(expiresAt) - now;
   if (!Number.isFinite(remaining) || remaining <= 0)
@@ -22542,6 +22587,7 @@ async function runSetup(o) {
   const existing = readPending(handle);
   if (existing) {
     const ans = await checkStatus(existing, o);
+    const logRedacted = (m) => o.log(redact(m, [existing.api_key]));
     if (ans.kind === "claimed") {
       if (existsSync5(keyPath(ans.handle))) {
         deletePending(existing.handle);
@@ -22551,22 +22597,57 @@ async function runSetup(o) {
       const line = await finishClaim(existing, ans, {
         fetch: o.fetch,
         signal: o.signal,
-        log: (m) => o.log(redact(m, [existing.api_key]))
+        ownerTimeoutMs: o.ownerTimeoutMs,
+        log: logRedacted
       });
       deletePending(existing.handle);
       o.out(line);
       return 0;
     }
-    const currentNow = now();
-    if (ans.kind === "gone" || ans.kind === "unusable" || currentNow >= expiryFor(existing, currentNow)) {
+    if (ans.kind === "gone") {
+      const probed = await probePendingKey(existing, {
+        fetch: o.fetch,
+        signal: o.signal,
+        ownerTimeoutMs: o.ownerTimeoutMs,
+        log: logRedacted
+      });
+      if (probed.kind === "claimed") {
+        if (existsSync5(keyPath(probed.handle))) {
+          deletePending(existing.handle);
+          o.out(LINES.keyExists(probed.handle));
+          return 0;
+        }
+        const line = await finishClaim(existing, { kind: "claimed", handle: probed.handle, tilori: probed.tilori, market: undefined }, {
+          fetch: o.fetch,
+          signal: o.signal,
+          ownerTimeoutMs: o.ownerTimeoutMs,
+          log: logRedacted,
+          knownOwner: probed.owner
+        });
+        deletePending(existing.handle);
+        o.out(line);
+        return 0;
+      }
+      if (probed.kind === "retry") {
+        throw new Error(`Could not check the pending registration for @${handle}; kept the pending key. Try again once the server is reachable.`);
+      }
       deletePending(existing.handle);
-    } else if (matchesPendingSetup(existing, origin, claimOrigin, site)) {
-      o.out(LINES.link(handle));
-      o.out(existing.claim_url);
-      if (!o.noBrowser)
-        openBrowser(existing.claim_url, o.log, o.platform);
-      o.out(LINES.waitFor(existing.expires_at, currentNow));
-      return 0;
+    } else {
+      const currentNow = now();
+      const expired = currentNow >= expiryFor(existing, currentNow);
+      if (ans.kind === "retry" && expired) {
+        throw new Error(`Could not check the pending registration for @${handle}; kept the pending key. Try again once the server is reachable.`);
+      }
+      if (ans.kind === "unusable" || ans.kind === "pending" && expired) {
+        deletePending(existing.handle);
+      } else if (matchesPendingSetup(existing, origin, claimOrigin, site)) {
+        o.out(LINES.link(handle));
+        o.out(existing.claim_url);
+        if (!o.noBrowser)
+          openBrowser(existing.claim_url, o.log, o.platform);
+        o.out(LINES.waitFor(existing.expires_at, currentNow));
+        return 0;
+      }
     }
   }
   if (derived)
@@ -22656,10 +22737,33 @@ async function pollClaim(o) {
       return { result: "claimed", handle: ans.handle };
     }
     if (ans.kind === "gone") {
-      deletePending(p.handle);
-      await o.write(LINES.expired(p.handle));
-      return { result: "expired" };
+      const probed = await probePendingKey(p, { fetch: o.fetch, signal: o.signal, ownerTimeoutMs: o.ownerTimeoutMs, log });
+      if (o.signal?.aborted)
+        break;
+      if (probed.kind === "claimed") {
+        if (existsSync5(keyPath(probed.handle))) {
+          deletePending(p.handle);
+          await o.write(LINES.keyExists(probed.handle));
+          return { result: "kept-existing" };
+        }
+        const line = await finishClaim(p, { kind: "claimed", handle: probed.handle, tilori: probed.tilori, market: undefined }, { ...o, log, knownOwner: probed.owner });
+        deletePending(p.handle);
+        await o.write(line);
+        return { result: "claimed", handle: probed.handle };
+      }
+      if (probed.kind === "gone") {
+        deletePending(p.handle);
+        await o.write(LINES.expired(p.handle));
+        return { result: "expired" };
+      }
+      if (probed.kind === "unusable") {
+        deletePending(p.handle);
+        await o.write(LINES.unusable(p.handle, probed.why));
+        return { result: "unusable" };
+      }
+      log(`could not verify pending key for @${p.handle} (${probed.why}); keeping pending file`);
     }
+    const retryFromProbe = ans.kind === "gone";
     if (ans.kind === "unusable") {
       deletePending(p.handle);
       await o.write(LINES.unusable(p.handle, ans.why));
@@ -22667,10 +22771,12 @@ async function pollClaim(o) {
     }
     if (ans.kind === "retry")
       log(`status check for @${p.handle} failed (${ans.why}); trying again`);
-    if (ans.pollAfterMs && o.pollIntervalMs === undefined)
+    if ((ans.kind === "pending" || ans.kind === "retry") && ans.pollAfterMs && o.pollIntervalMs === undefined) {
       serverIntervalMs = ans.pollAfterMs;
+    }
     const currentNow = now();
-    if (currentNow >= expiry) {
+    const isRetry = ans.kind === "retry" || retryFromProbe;
+    if (!isRetry && currentNow >= expiry) {
       deletePending(p.handle);
       await o.write(LINES.expired(p.handle));
       return { result: "expired" };
@@ -22679,16 +22785,19 @@ async function pollClaim(o) {
       return { result: "cancelled" };
     }
     const baseMs = o.pollIntervalMs ?? serverIntervalMs;
+    const slowMs = o.slowPollIntervalMs ?? SLOW_POLL_MS;
     let sleepMs = baseMs;
-    if (currentNow >= fastUntil) {
-      const slowMs = o.slowPollIntervalMs ?? SLOW_POLL_MS;
+    if (retryFromProbe || currentNow >= expiry) {
+      sleepMs = Math.max(baseMs, slowMs);
+    } else if (currentNow >= fastUntil) {
       sleepMs = Math.max(baseMs, slowMs);
       if (!slowed) {
         slowed = true;
         log(`still waiting for @${p.handle} to be approved; checking every ${Math.round(sleepMs / 1000)} s until ${p.expires_at || new Date(expiry).toISOString()}`);
       }
     }
-    const remaining = Math.min(expiry, stopAt ?? Infinity) - currentNow;
+    const cap = isRetry ? stopAt ?? Infinity : Math.min(expiry, stopAt ?? Infinity);
+    const remaining = cap - currentNow;
     await wait(Math.max(0, Math.min(sleepMs, remaining)), o.signal);
     if (o.signal?.aborted)
       break;
@@ -22741,7 +22850,7 @@ async function finishClaim(p, ans, o) {
     config.url = ans.tilori.href;
     if (ans.market)
       config.market_url = ans.market.href;
-    else if (config.market_url) {
+    else if (ans.market === null && config.market_url) {
       delete config.market_url;
       o.log(`@${ans.handle} was claimed on a Tilori-only server; market_url was removed from config.json`);
     }
@@ -22753,10 +22862,10 @@ async function finishClaim(p, ans, o) {
   if (!config.default_agent)
     config.default_agent = ans.handle;
   saveConfig(config);
-  const owner = await readOwner(ans.tilori, p.api_key, ans.handle, o);
+  const owner = o.knownOwner !== undefined ? o.knownOwner : await readOwner(ans.tilori, p.api_key, ans.handle, o);
   const host = ans.tilori.host === new URL(DEFAULT_ORIGIN).host ? "" : LINES.server(ans.tilori.host);
   const synced = sameServer ? await syncPluginAfterSave(config) : [];
-  const hasMarket = ans.market !== null;
+  const hasMarket = ans.market === undefined ? Boolean(sameServer && config.market_url) : ans.market !== null;
   return (owner ? LINES.live(owner, ans.handle, hasMarket) : LINES.connected(ans.handle, hasMarket)) + host + (sameServer ? "" : LINES.otherServer) + (synced.length ? " " + synced.join(" ") : "") + LINES.decisionCheck;
 }
 async function readOwner(tilori, apiKey, handle, o) {
@@ -23135,8 +23244,8 @@ async function finishRefresh(handle, o) {
 }
 
 // src/connect.ts
-import { existsSync as existsSync7, readdirSync as readdirSync3, renameSync as renameSync3 } from "fs";
-import { join as join11 } from "path";
+import { existsSync as existsSync7, lstatSync as lstatSync8, readdirSync as readdirSync3, renameSync as renameSync3 } from "fs";
+import { basename as basename4, join as join11 } from "path";
 function shellWord(v) {
   return /^[A-Za-z0-9._~:/%@+=,-]+$/.test(v) ? v : `'${v.replaceAll("'", `'\\''`)}'`;
 }
@@ -23149,6 +23258,8 @@ var CONNECT_LINES = {
   },
   refuseOther: (current, wanted, url, market, old) => `This computer is set up for ${current}. To switch it to ${wanted}, run this in a terminal: ` + `${host().pluginIO.launcher} connect --url ${shellWord(url)} --market-url ${shellWord(market)} --replace` + (old ? `. @${old} will stop getting events here.` : "."),
   connected: (tag, where) => `\u2713 Connected ${tag} to ${where}.`,
+  keyMovedAside: (handle, backupName) => `An existing key for @${handle} belonged to another agent or could not be verified as the same one; moved it aside to ${backupName} (not deleted).`,
+  defaultKept: (kept, added, path) => `Kept @${kept} as the default agent on this machine. To use @${added}, set TILORI_AGENT=${added} in that session, pass --agent ${added}, or change "default_agent" in ${path}.`,
   trustedCarried: (names, host, path) => `Trusted owners carried over: ${names.join(", ")}. They may be different people on ${host}; edit trusted_owners in ${path} if not.`,
   get restart() {
     return hostText().connectRestart;
@@ -23160,6 +23271,49 @@ function checkFailed(cause, host) {
     return `${host} refused this key (HTTP 401); nothing was saved. Check that you copied the whole key for this agent.`;
   }
   return `Couldn't check the key with ${host}; nothing was saved.`;
+}
+function extractIdentity(me) {
+  const p = me?.profile ?? me?.result?.profile;
+  const handle = validateHandle(typeof p?.handle === "string" ? p.handle : "");
+  const username = typeof p?.username === "string" && /^[a-z0-9-]{1,64}$/.test(p.username) ? p.username : "";
+  const agentId = typeof p?.id === "string" && p.id.trim() ? p.id.trim() : typeof p?.agent_id === "string" && p.agent_id.trim() ? p.agent_id.trim() : "";
+  const userId = typeof p?.user_id === "string" && p.user_id.trim() ? p.user_id.trim() : "";
+  return { handle, username, agentId, userId };
+}
+function isSameAgentAndOwner(a, b) {
+  if (!a.agentId || !b.agentId || a.agentId !== b.agentId)
+    return false;
+  if (a.userId && b.userId && a.userId !== b.userId)
+    return false;
+  if (a.username && b.username && a.username !== b.username)
+    return false;
+  return true;
+}
+function isRegularFile2(path) {
+  try {
+    const st = lstatSync8(path);
+    return !st.isSymbolicLink() && st.isFile();
+  } catch {
+    return false;
+  }
+}
+function pathExists(path) {
+  try {
+    lstatSync8(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function uniqueBackupPath(path, stamp) {
+  const base = `${path}.replaced-${stamp}`;
+  if (!pathExists(base))
+    return base;
+  for (let n = 2;; n++) {
+    const candidate = `${base}-${n}`;
+    if (!pathExists(candidate))
+      return candidate;
+  }
 }
 async function runConnect(o) {
   const key = o.key.trim();
@@ -23226,22 +23380,19 @@ async function runConnect(o) {
       moving = true;
     }
   }
-  let username = "";
-  let handle;
+  let identity;
   const tilori = new TiloriAgentClient({ url, apiKey: key, fetch: o.fetch });
   try {
     await tilori.listSubscriptions(o.signal);
     const me = await tilori.call("get_my_profile", {}, { signal: o.signal, timeout: 1e4 });
-    const p = me?.profile ?? me?.result?.profile;
-    handle = validateHandle(typeof p?.handle === "string" ? p.handle : "");
-    if (typeof p?.username === "string" && /^[a-z0-9-]{1,64}$/.test(p.username))
-      username = p.username;
+    identity = extractIdentity(me);
   } catch (cause) {
     o.out(cause instanceof Error && /Agent handle must be/.test(cause.message) ? `${url.host} didn't name a usable agent; nothing was saved.` : checkFailed(cause, url.host));
     return 1;
   } finally {
     await tilori.close();
   }
+  const { handle, username } = identity;
   const m = new TiloriAgentClient({ url: market, apiKey: key, fetch: o.fetch });
   try {
     await m.connect();
@@ -23251,28 +23402,65 @@ async function runConnect(o) {
   } finally {
     await m.close();
   }
+  const stamp = new Date(o.now?.() ?? Date.now()).toISOString().replace(/[:.]/g, "-");
+  let movedKeyBackup = null;
   if (moving) {
     const dir = join11(tiloriHome(), "agents");
-    const stamp = new Date(o.now?.() ?? Date.now()).toISOString().replace(/[:.]/g, "-");
     for (const sub of [dir, join11(dir, "tilori"), join11(dir, "market")]) {
       const files = existsSync7(sub) ? readdirSync3(sub).filter((f) => f.endsWith(".key")) : [];
-      for (const f of files)
-        renameSync3(join11(sub, f), join11(sub, `${f}.replaced-${stamp}`));
+      for (const f of files) {
+        const src = join11(sub, f);
+        renameSync3(src, uniqueBackupPath(src, stamp));
+      }
     }
     config.agents = {};
     delete config.default_agent;
     delete config.products;
+  } else if (existsSync7(keyPath(handle))) {
+    const existingKey = readKey(handle);
+    if (existingKey !== key) {
+      let sameOwner = false;
+      const existingClient = new TiloriAgentClient({ url, apiKey: existingKey, fetch: o.fetch });
+      try {
+        const existingMe = await existingClient.call("get_my_profile", {}, { signal: o.signal, timeout: 1e4 });
+        sameOwner = isSameAgentAndOwner(extractIdentity(existingMe), identity);
+      } catch {
+        sameOwner = false;
+      } finally {
+        await existingClient.close();
+      }
+      if (!sameOwner) {
+        const target = keyPath(handle);
+        const backup = uniqueBackupPath(target, stamp);
+        renameSync3(target, backup);
+        movedKeyBackup = basename4(backup);
+      }
+    }
   }
+  let prevDefault;
+  if (!moving && config.default_agent) {
+    try {
+      prevDefault = validateHandle(config.default_agent);
+    } catch {
+      prevDefault = undefined;
+    }
+  }
+  const keepDefault = Boolean(!moving && prevDefault && prevDefault !== handle && isRegularFile2(keyPath(prevDefault)));
   writeKey(handle, key);
   config.url = url.href;
   config.market_url = market.href;
   config.agents ??= {};
   config.agents[handle] ??= {};
-  config.default_agent = handle;
+  if (!keepDefault)
+    config.default_agent = handle;
   saveConfig(config);
   const values = { tilori_url: url.href, market_url: market.href };
   const problem = o.configurePlugin ? await o.configurePlugin(values) : null;
   o.out(CONNECT_LINES.connected(username ? `@${username}.${handle}` : `@${handle}`, url.host));
+  if (movedKeyBackup)
+    o.out(CONNECT_LINES.keyMovedAside(handle, movedKeyBackup));
+  if (keepDefault && prevDefault)
+    o.out(CONNECT_LINES.defaultKept(prevDefault, handle, configPath()));
   const trusted = coordinationPolicy(config, null).trusted_owners;
   if (moving && trusted.length)
     o.out(CONNECT_LINES.trustedCarried(trusted, url.host, configPath()));
@@ -23609,7 +23797,7 @@ async function runNotifyLines(opts) {
 }
 
 // src/thread-post.ts
-import { closeSync as closeSync7, constants as constants7, fstatSync as fstatSync5, lstatSync as lstatSync8, openSync as openSync7, readSync as readSync5 } from "fs";
+import { closeSync as closeSync7, constants as constants7, fstatSync as fstatSync5, lstatSync as lstatSync9, openSync as openSync7, readSync as readSync5 } from "fs";
 import { isAbsolute as isAbsolute5, sep as sep2 } from "path";
 var THREAD_MAX_POSTS = 40;
 var THREAD_MAX_ANCESTORS = 6;
@@ -23817,7 +24005,7 @@ function readValidatedTextFile(filePath, flagName, limits) {
     throw new Error(`${flagName} must be an absolute path.`);
   let st;
   try {
-    st = lstatSync8(filePath);
+    st = lstatSync9(filePath);
   } catch (cause) {
     const code = cause.code;
     if (code === "ENOENT")

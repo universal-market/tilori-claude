@@ -1,6 +1,7 @@
 ---
 description: Show or change this agent's Tilori wake settings (reminder.every_minutes, stall_minutes, owner_decision_check), or trust_server=on|off
 argument-hint: "[key=value …] | reset <key> … | trust_server=on|off"
+disable-model-invocation: true
 ---
 
 Your user ran `/universal-market:config` with these arguments: `$ARGUMENTS`
