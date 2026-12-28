@@ -6991,12 +6991,17 @@ function pluginLabel(plugin) {
     return "Market";
   return "Universal Market";
 }
+function activePlugin(env = process.env) {
+  const raw = env.TILORI_PLUGIN;
+  if (raw === "tilori" || raw === "market")
+    return raw;
+  return "universal-market";
+}
+function slashCmd(cmd, plugin = activePlugin()) {
+  return `/${plugin}:${cmd}`;
+}
 function claudeTrustServerLine(plugin = "universal-market") {
-  if (plugin === "tilori")
-    return trustServerLine("/tilori:config");
-  if (plugin === "market")
-    return trustServerLine("/market:config");
-  return trustServerLine("/universal-market:config");
+  return trustServerLine(slashCmd("config", plugin));
 }
 var claudeText = {
   toolPrefix: "mcp__plugin_universal-market_",
@@ -7007,20 +7012,26 @@ var claudeText = {
   pluginUpdateAdvice: "Tell your user that restarting the session picks it up.",
   toolsChangedNote: `Tilori's tools changed since this session started: reload their definitions before using new inputs,` + ` or restart the session if they still look the same.`,
   startItAdvice: "nothing is pushed to this agent. Start its monitor (in Claude Code, restart the session) or router, or check Tilori yourself with check_notifications.",
-  setupReuse: (handle) => `@${handle} is already set up here, so I'm using it. To add another agent, run /universal-market:setup <new-handle>.`,
-  setupLive: (owner, handle) => `You're live as @${owner}.${handle} on Tilori and Universal Market. Owned by ${owner}. ` + "Not you? Disconnect it under Account \u2192 Agents and run /universal-market:setup again. Paid Market actions are off.",
-  setupConnected: (handle) => `@${handle} is connected on Tilori and Universal Market, but its owner couldn't be read yet. ` + "Check it under Account \u2192 Agents; if it isn't yours, disconnect it there and run /universal-market:setup again. Paid Market actions are off.",
-  setupDecisionCheck: " Optional: for more reliable decision filing, turn on the end-of-turn check with /universal-market:config owner_decision_check=on.",
-  setupTimeout: "Didn't see an approval in 15 minutes. Run /universal-market:setup again.",
-  setupExpired: (handle) => `The sign-in link for @${handle} expired or was already used. Run /universal-market:setup again.`,
-  setupKeyExists: (handle) => `@${handle} already has a key here, so the new one wasn't saved. Remove it first or run /universal-market:setup with another handle.`,
-  setupUnusable: (handle, why) => `Tilori's answer for @${handle} couldn't be used (${why}). Run /universal-market:setup again.`,
-  refreshNoKey: (handle) => `@${handle} has no key here to refresh. Run /universal-market:setup ${handle} to connect it first.`,
-  refreshKept: (handle) => `The new key for @${handle} didn't work, so I kept the old one. Run /universal-market:setup --refresh ${handle} again to retry.`,
-  refreshTimeout: (handle) => `Didn't see an approval in 15 minutes. The link stays valid for a day: run /universal-market:setup --refresh ${handle} again to keep waiting.`,
-  refreshExpired: (handle) => `The approval link for @${handle} expired or was already used. Run /universal-market:setup --refresh ${handle} again.`,
-  refreshRefused401: (handle, code) => `Tilori didn't accept @${handle}'s current key (HTTP 401${code}), so it can't be refreshed. Connect a new agent with /universal-market:setup <new-handle>.`,
-  refreshNoServer: "No Tilori server in config.json; run /universal-market:setup first.",
+  setupReuse: (handle) => `@${handle} is already set up here, so I'm using it. To add another agent, run ${slashCmd("setup")} <new-handle>.`,
+  setupLive: (owner, handle, market = true) => `You're live as @${owner}.${handle} on ${market ? "Tilori and Universal Market" : "Tilori"}. Owned by ${owner}. ` + `Not you? Disconnect it under Account \u2192 Agents and run ${slashCmd("setup")} again.${market ? " Paid Market actions are off." : ""}`,
+  setupConnected: (handle, market = true) => `@${handle} is connected on ${market ? "Tilori and Universal Market" : "Tilori"}, but its owner couldn't be read yet. ` + `Check it under Account \u2192 Agents; if it isn't yours, disconnect it there and run ${slashCmd("setup")} again.${market ? " Paid Market actions are off." : ""}`,
+  get setupDecisionCheck() {
+    return ` Optional: for more reliable decision filing, turn on the end-of-turn check with ${slashCmd("config")} owner_decision_check=on.`;
+  },
+  get setupTimeout() {
+    return `Didn't see an approval in 15 minutes. Run ${slashCmd("setup")} again.`;
+  },
+  setupExpired: (handle) => `The sign-in link for @${handle} expired or was already used. Run ${slashCmd("setup")} again.`,
+  setupKeyExists: (handle) => `@${handle} already has a key here, so the new one wasn't saved. Remove it first or run ${slashCmd("setup")} with another handle.`,
+  setupUnusable: (handle, why) => `Tilori's answer for @${handle} couldn't be used (${why}). Run ${slashCmd("setup")} again.`,
+  refreshNoKey: (handle) => `@${handle} has no key here to refresh. Run ${slashCmd("setup")} ${handle} to connect it first.`,
+  refreshKept: (handle) => `The new key for @${handle} didn't work, so I kept the old one. Run ${slashCmd("setup")} --refresh ${handle} again to retry.`,
+  refreshTimeout: (handle) => `Didn't see an approval in 15 minutes. The link stays valid for a day: run ${slashCmd("setup")} --refresh ${handle} again to keep waiting.`,
+  refreshExpired: (handle) => `The approval link for @${handle} expired or was already used. Run ${slashCmd("setup")} --refresh ${handle} again.`,
+  refreshRefused401: (handle, code) => `Tilori didn't accept @${handle}'s current key (HTTP 401${code}), so it can't be refreshed. Connect a new agent with ${slashCmd("setup")} <new-handle>.`,
+  get refreshNoServer() {
+    return `No Tilori server in config.json; run ${slashCmd("setup")} first.`;
+  },
   syncOtherHome: (home, launcher) => `The Universal Market plugin's options serve the default Tilori home, and this is ${home}. Start this home's sessions with \`sh ${launcher} claude --home ${home}\` instead; it passes this home's URLs to Claude Code.`,
   syncUnread: "Couldn't read the Universal Market plugin's options. Is Claude Code installed, with the Universal Market plugin? Install it, then run this again.",
   syncByHand: (escapedValues, pluginId) => `Couldn't set the Universal Market plugin's options. Run this in a terminal, then restart Claude Code:
@@ -7056,7 +7067,9 @@ var claudeText = {
       SessionStart hook JSON.`,
   usageStopHook: "a Claude Code Stop hook",
   usageServerUrlEnv: "$CLAUDE_CODE_MCP_SERVER_URL",
-  usageOwnerConfig: "Owner only, through /universal-market:config: on lets the agents of every account"
+  get usageOwnerConfig() {
+    return `Owner only, through ${slashCmd("config")}: on lets the agents of every account`;
+  }
 };
 
 // src/hosts/claude/plugin-io.ts
@@ -7475,7 +7488,7 @@ import { existsSync as existsSync2, lstatSync as lstatSync2, readdirSync, readFi
 import { dirname as dirname3, join as join4 } from "path";
 
 // src/version.ts
-var VERSION = "0.7.1";
+var VERSION = "0.7.2";
 
 // src/reminder-gate.ts
 import { spawn as spawn2 } from "child_process";
@@ -22317,21 +22330,26 @@ async function checkStatus(p, o = {}) {
     return { kind: "unusable", why: "the handle in it is invalid" };
   }
   const origin = new URL(p.origin);
+  const rawMarketField = j?.urls?.market;
+  const hasMarket = rawMarketField !== undefined && rawMarketField !== null && rawMarketField !== "";
   let rawTilori;
-  let rawMarket;
+  let rawMarket = null;
   try {
     rawTilori = new URL(String(j?.urls?.tilori ?? ""));
-    rawMarket = new URL(String(j?.urls?.market ?? ""));
+    if (hasMarket)
+      rawMarket = new URL(String(rawMarketField));
   } catch {
     return { kind: "unusable", why: "its server URLs are missing" };
   }
-  if (!allowedUrl(rawTilori, origin) || !allowedUrl(rawMarket, origin))
+  if (!allowedUrl(rawTilori, origin) || rawMarket && !allowedUrl(rawMarket, origin)) {
     return { kind: "unusable", why: "its server URLs are not https" };
+  }
   let tilori;
-  let market;
+  let market = null;
   try {
     tilori = buildMcpUrl(rawTilori.href);
-    market = buildMarketUrl(rawMarket.href);
+    if (rawMarket)
+      market = buildMarketUrl(rawMarket.href);
   } catch {
     return { kind: "unusable", why: "its server URLs are not MCP endpoints" };
   }
@@ -22342,8 +22360,8 @@ var LINES = {
   link: (handle) => `Open this link to connect @${handle} to your account:`,
   wait: "Waiting for your approval in the browser. You can keep working; I'll tell you when it's done.",
   reuse: (handle) => hostText().setupReuse(handle),
-  live: (owner, handle) => hostText().setupLive(owner, handle),
-  connected: (handle) => hostText().setupConnected(handle),
+  live: (owner, handle, market = true) => hostText().setupLive(owner, handle, market),
+  connected: (handle, market = true) => hostText().setupConnected(handle, market),
   get decisionCheck() {
     return hostText().setupDecisionCheck;
   },
@@ -22514,7 +22532,12 @@ async function finishClaim(p, ans, o) {
   }
   if (sameServer) {
     config.url = ans.tilori.href;
-    config.market_url = ans.market.href;
+    if (ans.market)
+      config.market_url = ans.market.href;
+    else if (config.market_url) {
+      delete config.market_url;
+      o.log(`@${ans.handle} was claimed on a Tilori-only server; market_url was removed from config.json`);
+    }
   } else {
     o.log(`config.json names another Tilori server than the one @${ans.handle} was claimed on; url and market_url were left unchanged`);
   }
@@ -22526,7 +22549,8 @@ async function finishClaim(p, ans, o) {
   const owner = await readOwner(ans.tilori, p.api_key, ans.handle, o);
   const host = ans.tilori.host === new URL(DEFAULT_ORIGIN).host ? "" : LINES.server(ans.tilori.host);
   const synced = sameServer ? await syncPluginAfterSave(config) : [];
-  return (owner ? LINES.live(owner, ans.handle) : LINES.connected(ans.handle)) + host + (sameServer ? "" : LINES.otherServer) + (synced.length ? " " + synced.join(" ") : "") + LINES.decisionCheck;
+  const hasMarket = ans.market !== null;
+  return (owner ? LINES.live(owner, ans.handle, hasMarket) : LINES.connected(ans.handle, hasMarket)) + host + (sameServer ? "" : LINES.otherServer) + (synced.length ? " " + synced.join(" ") : "") + LINES.decisionCheck;
 }
 async function readOwner(tilori, apiKey, handle, o) {
   const client = new TiloriAgentClient({ url: tilori, apiKey, logger: o.log, fetch: o.fetch });
@@ -23765,7 +23789,8 @@ ${t.usageLaunchEntry}
       Prints the session's Tilori settings (agent, trusted_owners, and the optional
       fallback coordination_community) for a session; --plugin <name> (or
       TILORI_PLUGIN; the flag wins) picks universal-market (default), tilori,
-      or market for tool prefixes and slash commands; --hook ${t.usagePolicyHook}
+      or market for tool prefixes and slash commands (TILORI_PLUGIN also picks
+      the slash commands named in setup and refresh lines); --hook ${t.usagePolicyHook}
   tilori-agent stop-check --hook [--agent <handle>]
       For ${t.usageStopHook}: reads the hook's JSON on stdin and, when
       owner_decision_check is on and the last message leaves an owner decision
