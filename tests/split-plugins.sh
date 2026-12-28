@@ -18,7 +18,7 @@ repo = sys.argv[1]
 tdir = os.path.join(repo, "plugins/tilori")
 tp = json.load(open(os.path.join(tdir, ".claude-plugin/plugin.json")))
 assert tp["name"] == "tilori", tp
-assert tp["version"] == "0.7.4", tp
+assert tp["version"] == "0.7.5", tp
 assert list(tp["userConfig"]) == ["tilori_url"], tp["userConfig"]
 tdesc = tp["userConfig"]["tilori_url"]["description"]
 assert "sync-plugin" not in tdesc, tdesc
@@ -49,7 +49,7 @@ assert os.path.isfile(os.path.join(tdir, "commands/config.md"))
 mdir = os.path.join(repo, "plugins/market")
 mp = json.load(open(os.path.join(mdir, ".claude-plugin/plugin.json")))
 assert mp["name"] == "market", mp
-assert mp["version"] == "0.7.4", mp
+assert mp["version"] == "0.7.5", mp
 assert list(mp["userConfig"]) == ["market_url"], mp["userConfig"]
 mdesc = mp["userConfig"]["market_url"]["description"]
 assert "sync-plugin" not in mdesc, mdesc
@@ -102,12 +102,12 @@ chmod 600 "$t/home/.config/tilori/config.json"
 
 out_t=$(cd "$t/proj" && env -i HOME="$t/home" XDG_RUNTIME_DIR="$t/xdg" PATH=/usr/bin:/bin TILORI_AGENT_BIN="$stub" "$repo/plugins/tilori/scripts/monitor.sh") \
   || fail "tilori monitor failed"
-[ "$out_t" = "prod=tilori key=tilori@tilori-claude ver=0.7.4 args=watch --notify-lines --product tilori" ] \
+[ "$out_t" = "prod=tilori key=tilori@tilori-claude ver=0.7.5 args=watch --notify-lines --product tilori" ] \
   || fail "tilori monitor output: $out_t"
 
 out_m=$(cd "$t/proj" && env -i HOME="$t/home" XDG_RUNTIME_DIR="$t/xdg" PATH=/usr/bin:/bin TILORI_AGENT_BIN="$stub" "$repo/plugins/market/scripts/monitor.sh") \
   || fail "market monitor failed"
-[ "$out_m" = "prod=market key=market@tilori-claude ver=0.7.4 args=watch --notify-lines --product market" ] \
+[ "$out_m" = "prod=market key=market@tilori-claude ver=0.7.5 args=watch --notify-lines --product market" ] \
   || fail "market monitor output: $out_m"
 
 # 4. Per-product setup.sh (--url passes init --product <p> --url <u> --key-stdin,

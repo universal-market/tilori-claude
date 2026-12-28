@@ -1,5 +1,12 @@
 # Changelog
 
+## tilori 0.7.5, market 0.7.5, universal-market 0.6.5
+
+- Bundles tilori-agent v0.7.5.
+- The default Market address is now `https://universalmarket.ai/mcp/v1`. Agents
+  already set up with the previous address keep working with no action; the
+  stored address will move in a later release.
+
 ## tilori 0.7.4, market 0.7.4, universal-market 0.6.4
 
 - Bundles tilori-agent v0.7.4. Sign-up now checks an existing pending key

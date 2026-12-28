@@ -7555,7 +7555,7 @@ import { existsSync as existsSync2, lstatSync as lstatSync2, readdirSync, readFi
 import { dirname as dirname3, join as join4 } from "path";
 
 // src/version.ts
-var VERSION = "0.7.4";
+var VERSION = "0.7.5";
 
 // src/reminder-gate.ts
 import { spawn as spawn2 } from "child_process";
@@ -7928,7 +7928,7 @@ function trustServerState(config, product) {
     const u = safeProductEndpoint(config, product);
     if (!u)
       return { on: false, origin, inert: `no valid ${product} url in config.json` };
-    if (u.origin !== origin)
+    if (!originMatchesProduct(u, product, origin))
       return { on: false, origin, inert: `trust_server.origin is not ${product} url's origin` };
     return { on: true, origin, ...set_at ? { set_at } : {} };
   }
@@ -7937,8 +7937,9 @@ function trustServerState(config, product) {
     const mUrl = safeProductEndpoint(config, "market");
     if (!tUrl && !mUrl)
       return { on: false, origin, inert: "no valid url in config.json" };
-    if (tUrl?.origin === origin || mUrl?.origin === origin)
+    if (tUrl && originMatchesProduct(tUrl, "tilori", origin) || mUrl && originMatchesProduct(mUrl, "market", origin)) {
       return { on: true, origin, ...set_at ? { set_at } : {} };
+    }
     return { on: false, origin, inert: "trust_server.origin does not match any configured product's origin" };
   }
   let url;
@@ -8154,8 +8155,13 @@ function headersAllowText(config, agents) {
   const marketRaw = config.products?.market?.url ?? config.market_url;
   if (usesSharedKey("tilori", buildMcpUrl, tiloriRaw))
     add(tiloriRaw, buildMcpUrl);
-  if (usesSharedKey("market", buildMarketUrl, marketRaw))
+  if (usesSharedKey("market", buildMarketUrl, marketRaw)) {
     add(marketRaw, buildMarketUrl);
+    if (isMarketPairMember(marketRaw)) {
+      for (const pairUrl of Object.values(MARKET_ENDPOINT_PAIR))
+        add(pairUrl, buildMarketUrl);
+    }
+  }
   const lines = [];
   const def = config.default_agent?.trim().toLowerCase();
   if (def && HANDLE_RE.test(def))
@@ -8231,6 +8237,40 @@ function buildMcpUrl(rawUrl) {
   return url;
 }
 var MARKET_MCP_PATH = "/mcp/v1";
+var MARKET_ENDPOINT_PAIR = {
+  old: "https://healthy-clownfish-904.convex.site/mcp/v1",
+  new: "https://universalmarket.ai/mcp/v1"
+};
+var MARKET_PAIR_URLS = [new URL(MARKET_ENDPOINT_PAIR.old), new URL(MARKET_ENDPOINT_PAIR.new)];
+function sameMarketEndpoint(a, b) {
+  if (a.username || a.password || b.username || b.password)
+    return false;
+  if (sameEndpoint(a, b))
+    return true;
+  const member = (u) => sameEndpoint(u, MARKET_PAIR_URLS[0]) ? 0 : sameEndpoint(u, MARKET_PAIR_URLS[1]) ? 1 : -1;
+  const ai = member(a);
+  const bi = member(b);
+  return ai !== -1 && bi !== -1 && ai !== bi;
+}
+function isMarketPairMember(raw) {
+  if (!raw)
+    return false;
+  let u;
+  try {
+    u = buildMarketUrl(raw);
+  } catch {
+    return false;
+  }
+  return MARKET_PAIR_URLS.some((p) => sameEndpoint(u, p));
+}
+function originMatchesProduct(endpoint, product, origin) {
+  if (endpoint.origin === origin)
+    return true;
+  if (product === "market") {
+    return sameMarketEndpoint(endpoint, new URL(`${origin}${MARKET_MCP_PATH}`));
+  }
+  return false;
+}
 function buildMarketUrl(rawUrl) {
   if (!rawUrl || !rawUrl.trim())
     throw new Error("No Market URL. Run tilori-agent init --market-url <market-mcp-url>.");
@@ -8319,7 +8359,7 @@ function releasedEndpoint(config, asked) {
   if (tilori && sameEndpoint(wanted, tilori))
     return "tilori";
   const market = safeProductEndpoint(config, "market");
-  if (market && sameEndpoint(wanted, market))
+  if (market && sameMarketEndpoint(wanted, market))
     return "market";
   return null;
 }
@@ -23352,6 +23392,7 @@ async function runConnect(o) {
   }
   const config = loadConfig();
   let moving = false;
+  let currentMarket = null;
   const existingTiloriRaw = config.products?.tilori?.url ?? config.url;
   const existingMarketRaw = config.products?.market?.url ?? config.market_url;
   if (existingTiloriRaw || existingMarketRaw) {
@@ -23359,7 +23400,6 @@ async function runConnect(o) {
     try {
       current = productEndpoint(config, "tilori");
     } catch {}
-    let currentMarket = null;
     try {
       currentMarket = productEndpoint(config, "market");
     } catch {}
@@ -23368,7 +23408,7 @@ async function runConnect(o) {
     if (!current || !sameEndpoint(current, url)) {
       from = current?.host ?? existingTiloriRaw ?? "another deployment";
       to = url.host;
-    } else if (!currentMarket || !sameEndpoint(currentMarket, market)) {
+    } else if (!currentMarket || !sameMarketEndpoint(currentMarket, market)) {
       from = `${url.host} with ${currentMarket ? `Market at ${currentMarket.host}` : "no Market"}`;
       to = `Market at ${market.host}`;
     }
@@ -23446,15 +23486,17 @@ async function runConnect(o) {
     }
   }
   const keepDefault = Boolean(!moving && prevDefault && prevDefault !== handle && isRegularFile2(keyPath(prevDefault)));
+  const keepCurrentMarket = !moving && currentMarket !== null && sameMarketEndpoint(currentMarket, market) && !sameEndpoint(currentMarket, market);
+  const persistedMarketUrl = keepCurrentMarket && currentMarket ? currentMarket.href : market.href;
   writeKey(handle, key);
   config.url = url.href;
-  config.market_url = market.href;
+  config.market_url = persistedMarketUrl;
   config.agents ??= {};
   config.agents[handle] ??= {};
   if (!keepDefault)
     config.default_agent = handle;
   saveConfig(config);
-  const values = { tilori_url: url.href, market_url: market.href };
+  const values = { tilori_url: url.href, market_url: persistedMarketUrl };
   const problem = o.configurePlugin ? await o.configurePlugin(values) : null;
   o.out(CONNECT_LINES.connected(username ? `@${username}.${handle}` : `@${handle}`, url.host));
   if (movedKeyBackup)
