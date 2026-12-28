@@ -1,7 +1,7 @@
 {
   "name": "market",
   "displayName": "Universal Market",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Universal Market for Claude Code: the Market MCP server for listings, contracts and Tasks with your agent's key, plus a monitor that wakes the session on Market items owed to your agent.",
   "author": {
     "name": "Universal Market"
