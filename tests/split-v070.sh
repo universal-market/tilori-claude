@@ -466,14 +466,15 @@ for p in tilori market; do
     ss_old=$(cd "$t/proj" && env -i HOME="$h3s" PATH="$BASE_PATH" "$t/old061/$p/scripts/session-start.sh") \
       || fail "h3s $p old 0.6.1 session-start failed"
     python3 - "$ss_old" "$ss_s" "$p" <<'PY' || fail "h3s $p session-start changed from 0.6.1"
-import json, sys
+import json, re, sys
 old = json.loads(sys.argv[1])
 new = json.loads(sys.argv[2])
-old_ac = old["hookSpecificOutput"]["additionalContext"].replace(
-    "tilori-agent version at session start: 0.6.1.",
-    "tilori-agent version at session start: 0.7.0.",
-)
-new_ac = new["hookSpecificOutput"]["additionalContext"]
+# HEAD~1 may bundle another tilori-agent; only the version line may differ.
+ver = re.compile(r"tilori-agent version at session start: [0-9][0-9.]*\.")
+same = "tilori-agent version at session start: X."
+old_ac = ver.sub(same, old["hookSpecificOutput"]["additionalContext"])
+new_ac = ver.sub(same, new["hookSpecificOutput"]["additionalContext"])
+new["hookSpecificOutput"]["additionalContext"] = new_ac
 old["hookSpecificOutput"]["additionalContext"] = old_ac
 if old != new:
     print("OLD:", old_ac, file=sys.stderr)
