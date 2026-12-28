@@ -47,6 +47,27 @@ here=$(cd "${self%/*}" && pwd -P) || exit 127
 [ -n "${TILORI_AGENT_BIN:-}" ] && [ "$TILORI_AGENT_BIN" -ef "$here/run-agent.sh" ] && unset TILORI_AGENT_BIN
 bin=$("$here/find-agent.sh") || exit 127
 
+# Export TILORI_PLUGIN from this plugin's .claude-plugin/plugin.json "name"
+# (shell builtins only), overriding any inherited value.
+unset TILORI_PLUGIN
+manifest="$here/../.claude-plugin/plugin.json"
+if [ -r "$manifest" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *'"name"'*)
+        v=${line#*'"name"'}; v=${v#*'"'}; v=${v%%'"'*}
+        case "$v" in
+          universal-market | tilori | market)
+            TILORI_PLUGIN=$v
+            export TILORI_PLUGIN
+            ;;
+        esac
+        break
+        ;;
+    esac
+  done < "$manifest"
+fi
+
 # Derive product from this plugin's .mcp.json / plugin.json (shell builtins only).
 product=
 mcpfile="$here/../.mcp.json"
