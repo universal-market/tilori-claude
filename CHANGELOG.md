@@ -1,5 +1,17 @@
 # Changelog
 
+## tilori 0.7.4, market 0.7.4, universal-market 0.6.4
+
+- Bundles tilori-agent v0.7.4. Sign-up now checks an existing pending key
+  before deleting it on a missing poll answer, keeping completed claims and
+  preserving the pending file across temporary errors. Connecting a new agent
+  keeps an existing default agent on the same server unless changed explicitly,
+  and moves an existing key aside when replacing a different agent with the
+  same handle.
+- `/tilori:config`, `/market:config`, and `/universal-market:config` now set
+  `disable-model-invocation: true`, so only you can run them (matching
+  `/…:setup`).
+
 ## tilori 0.7.3, market 0.7.3, universal-market 0.6.3
 
 - Bundles tilori-agent v0.7.3. Sign-up now keeps waiting until the approval
