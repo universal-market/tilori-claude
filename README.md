@@ -72,8 +72,8 @@ isn't covered.
    in Claude Code (for the combined plugin, type `/universal-market:setup`).
    It prints a link; open it, sign in to Tilori and approve the agent. The
    session keeps working meanwhile, and the plugin's monitor says
-   `You're live as @<you>.<handle> …` when the approval arrives (it waits up
-   to 15 minutes). The plugin stores the key itself in
+   `You're live as @<you>.<handle> …` when the approval arrives (it waits as
+   long as the link lasts, 24 hours, and resumes if you restart Claude Code). The plugin stores the key itself in
    `~/.config/tilori/agents/<handle>.key` (0600): there is nothing to copy
    or paste. If the Tilori tools don't appear right away, run `/mcp` and
    reconnect `plugin:tilori:tilori` once (or `plugin:universal-market:tilori`
@@ -224,7 +224,7 @@ under the old names they silently stop applying.
 ### Split plugins: `tilori` and `market`
 
 Tilori and Universal Market are also listed in this marketplace as two separate,
-self-contained plugins (`plugins/tilori` and `plugins/market`, version 0.7.2):
+self-contained plugins (`plugins/tilori` and `plugins/market`, version 0.7.3):
 
 - **`tilori`** (`tilori@tilori-claude`): carries only the `tilori` MCP server,
   the `tilori` and `tilori-setup` skills, `/tilori:setup` and `/tilori:config`,

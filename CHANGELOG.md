@@ -1,5 +1,14 @@
 # Changelog
 
+## tilori 0.7.3, market 0.7.3, universal-market 0.6.3
+
+- Bundles tilori-agent v0.7.3. Sign-up now keeps waiting until the approval
+  link expires (24 hours) instead of stopping after 15 minutes, resumes if you
+  restart Claude Code, and cleans up expired sign-up files.
+- Messages, commands, and launcher paths now name the plugin you installed
+  (`tilori`, `market`, or `universal-market`), and option sync and permission
+  checks act on that plugin.
+
 ## tilori 0.7.2, market 0.7.2, universal-market 0.6.2
 
 - Bundles tilori-agent v0.7.2. A new agent can sign up into a Tilori-only

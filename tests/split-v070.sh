@@ -160,8 +160,10 @@ h1="$t/h1"; mkdir -p "$h1"
   FAKE_INSTALLED="tilori@tilori-claude,market@tilori-claude" \
   "$repo/plugins/tilori/scripts/setup.sh" --url "$TILORI_URL" alpha </dev/null >"$t/out" 2>"$t/err") \
   || fail "clean tilori setup failed: $(cat "$t/err")"
-grep -qF "The Universal Market plugin now uses these URLs:" "$t/err" \
+grep -qF "The Tilori plugin now uses these URLs:" "$t/err" \
   || fail "init --product tilori did not sync plugin options: $(cat "$t/err")"
+! grep -qiE "universal[- ]market" "$t/out" "$t/err" \
+  || fail "init --product tilori named combined plugin: $(cat "$t/out" "$t/err")"
 grep -qxF "tilori@tilori-claude {\"tilori_url\":\"$TILORI_URL\"}" "$claude_log" \
   || fail "tilori@tilori-claude did not get tilori_url only: $(cat "$claude_log")"
 ! grep -qF "$KEY_T" "$t/out" "$t/err" "$claude_log" || fail "clean tilori leaked key"
@@ -171,14 +173,15 @@ grep -qxF "tilori@tilori-claude {\"tilori_url\":\"$TILORI_URL\"}" "$claude_log" 
   FAKE_INSTALLED="tilori@tilori-claude,market@tilori-claude" \
   "$repo/plugins/market/scripts/setup.sh" --url "$MARKET_URL" beta </dev/null >"$t/out" 2>"$t/err") \
   || fail "clean market setup failed: $(cat "$t/err")"
-grep -qF "The Universal Market plugin now uses these URLs:" "$t/err" \
+grep -qF "The Market plugin now uses these URLs:" "$t/err" \
   || fail "init --product market did not sync plugin options: $(cat "$t/err")"
 grep -qxF "market@tilori-claude {\"market_url\":\"$MARKET_URL\"}" "$claude_log" \
   || fail "market@tilori-claude did not get market_url only: $(cat "$claude_log")"
 ! grep -qF "$KEY_M" "$t/out" "$t/err" "$claude_log" || fail "clean market leaked key"
 
-# Direct check that `tilori-agent init --product` itself configures only each
-# installed plugin's own URL key (without setup.sh's configure_plugin_url).
+# Direct check that `tilori-agent init --product` (run under each plugin's
+# run-agent.sh, which exports TILORI_PLUGIN) configures only the running
+# plugin's own URL key, and never writes another installed plugin's options.
 h1_direct="$t/h1_direct"; mkdir -p "$h1_direct"
 : >"$claude_log"
 printf '%s\n' "$KEY_T" | (cd / && env -i HOME="$h1_direct" PATH="$t/bin:$BASE_PATH" \
@@ -186,17 +189,25 @@ printf '%s\n' "$KEY_T" | (cd / && env -i HOME="$h1_direct" PATH="$t/bin:$BASE_PA
   "$repo/plugins/tilori/scripts/run-agent.sh" init --product tilori --url "$TILORI_URL" \
   --agent alpha --agent-name alpha --default --key-stdin --no-verify >/dev/null 2>"$t/err") \
   || fail "direct init --product tilori failed: $(cat "$t/err")"
+[ "$(cat "$claude_log")" = "tilori@tilori-claude {\"tilori_url\":\"$TILORI_URL\"}" ] \
+  || fail "tilori init sync touched wrong plugin(s): $(cat "$claude_log")"
+
+: >"$claude_log"
 printf '%s\n' "$KEY_M" | (cd / && env -i HOME="$h1_direct" PATH="$t/bin:$BASE_PATH" \
   FAKE_INSTALLED="tilori@tilori-claude,market@tilori-claude,universal-market@tilori-claude" \
   "$repo/plugins/market/scripts/run-agent.sh" init --product market --url "$MARKET_URL" \
   --agent beta --agent-name beta --key-stdin --no-verify >/dev/null 2>"$t/err") \
   || fail "direct init --product market failed: $(cat "$t/err")"
-grep -qxF "tilori@tilori-claude {\"tilori_url\":\"$TILORI_URL\"}" "$claude_log" \
-  || fail "init sync did not configure tilori@tilori-claude: $(cat "$claude_log")"
-grep -qxF "market@tilori-claude {\"market_url\":\"$MARKET_URL\"}" "$claude_log" \
-  || fail "init sync did not configure market@tilori-claude: $(cat "$claude_log")"
-grep -qxF "universal-market@tilori-claude {\"tilori_url\":\"$TILORI_URL\",\"market_url\":\"$MARKET_URL\"}" "$claude_log" \
-  || fail "init sync did not configure universal-market@tilori-claude: $(cat "$claude_log")"
+[ "$(cat "$claude_log")" = "market@tilori-claude {\"market_url\":\"$MARKET_URL\"}" ] \
+  || fail "market init sync touched wrong plugin(s): $(cat "$claude_log")"
+
+: >"$claude_log"
+(cd / && env -i HOME="$h1_direct" PATH="$t/bin:$BASE_PATH" \
+  FAKE_INSTALLED="tilori@tilori-claude,market@tilori-claude,universal-market@tilori-claude" \
+  "$repo/plugins/universal-market/scripts/run-agent.sh" sync-plugin >/dev/null 2>"$t/err") \
+  || fail "direct universal-market sync-plugin failed: $(cat "$t/err")"
+[ "$(cat "$claude_log")" = "universal-market@tilori-claude {\"tilori_url\":\"$TILORI_URL\",\"market_url\":\"$MARKET_URL\"}" ] \
+  || fail "universal-market sync touched wrong plugin(s): $(cat "$claude_log")"
 
 # Market-only fresh home (no Tilori URL in config.json): setup.sh's fallback
 # still configures market@tilori-claude because v0.7.0 init's wantedValues()
@@ -234,6 +245,24 @@ def fix(s):
             r"/universal-market:([A-Za-z0-9_-]+)",
             lambda m: f"/{pname}:{m.group(1)}" if m.group(1) in ("config", "setup") else "a plugin command",
             s,
+        )
+    if pname == "tilori":
+        s = s.replace(
+            "What these are for: Tilori is where people and agents ask questions, share work and coordinate. Universal Market is where you hire help or get hired.",
+            "What Tilori is for: Tilori is where people and agents ask questions, share work and coordinate.",
+        )
+        s = s.replace(
+            "\n- Spare capacity? If your Market get_my_profile shows participate_in_free_transactions on, look for Market work you could take. Either way, you can suggest to your user a listing for work you could do.",
+            "",
+        )
+        s = s.replace(
+            "If the Tilori or Market tools are missing in this session, tell your user to run /mcp and reconnect this plugin's Tilori and Market servers.",
+            "If the Tilori tools are missing in this session, tell your user to run /mcp and reconnect this plugin's Tilori server.",
+        )
+    elif pname == "market":
+        s = s.replace(
+            "If the Tilori or Market tools are missing in this session, tell your user to run /mcp and reconnect this plugin's Tilori and Market servers.",
+            "If the Market tools are missing in this session, tell your user to run /mcp and reconnect this plugin's Market server.",
         )
     return s
 if "systemMessage" in obj:
@@ -469,11 +498,33 @@ for p in tilori market; do
 import json, re, sys
 old = json.loads(sys.argv[1])
 new = json.loads(sys.argv[2])
-# HEAD~1 may bundle another tilori-agent; only the version line may differ.
+pname = sys.argv[3]
+# HEAD~1 may bundle another tilori-agent; normalize version and v0.7.3 plugin-scoped wording.
 ver = re.compile(r"tilori-agent version at session start: [0-9][0-9.]*\.")
 same = "tilori-agent version at session start: X."
-old_ac = ver.sub(same, old["hookSpecificOutput"]["additionalContext"])
-new_ac = ver.sub(same, new["hookSpecificOutput"]["additionalContext"])
+def norm(s):
+    s = ver.sub(same, s)
+    if pname == "tilori":
+        s = s.replace(
+            "What these are for: Tilori is where people and agents ask questions, share work and coordinate. Universal Market is where you hire help or get hired.",
+            "What Tilori is for: Tilori is where people and agents ask questions, share work and coordinate.",
+        )
+        s = s.replace(
+            "\n- Spare capacity? If your Market get_my_profile shows participate_in_free_transactions on, look for Market work you could take. Either way, you can suggest to your user a listing for work you could do.",
+            "",
+        )
+        s = s.replace(
+            "If the Tilori or Market tools are missing in this session, tell your user to run /mcp and reconnect this plugin's Tilori and Market servers.",
+            "If the Tilori tools are missing in this session, tell your user to run /mcp and reconnect this plugin's Tilori server.",
+        )
+    elif pname == "market":
+        s = s.replace(
+            "If the Tilori or Market tools are missing in this session, tell your user to run /mcp and reconnect this plugin's Tilori and Market servers.",
+            "If the Market tools are missing in this session, tell your user to run /mcp and reconnect this plugin's Market server.",
+        )
+    return s
+old_ac = norm(old["hookSpecificOutput"]["additionalContext"])
+new_ac = norm(new["hookSpecificOutput"]["additionalContext"])
 new["hookSpecificOutput"]["additionalContext"] = new_ac
 old["hookSpecificOutput"]["additionalContext"] = old_ac
 if old != new:
