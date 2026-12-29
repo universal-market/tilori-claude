@@ -7346,7 +7346,7 @@ function host() {
 
 // src/cli.ts
 import { spawn as spawn5 } from "child_process";
-import { existsSync as existsSync8, readdirSync as readdirSync4, statSync as statSync4 } from "fs";
+import { existsSync as existsSync9, readdirSync as readdirSync4, statSync as statSync4 } from "fs";
 import { isAbsolute as isAbsolute6, join as join12 } from "path";
 
 // src/activity.ts
@@ -7555,7 +7555,7 @@ import { existsSync as existsSync2, lstatSync as lstatSync2, readdirSync, readFi
 import { dirname as dirname3, join as join4 } from "path";
 
 // src/version.ts
-var VERSION = "0.7.5";
+var VERSION = "0.7.6";
 
 // src/reminder-gate.ts
 import { spawn as spawn2 } from "child_process";
@@ -23283,9 +23283,243 @@ async function finishRefresh(handle, o) {
   }
 }
 
+// src/market-move.ts
+import { chmodSync as chmodSync3, existsSync as existsSync7, lstatSync as lstatSync8, readFileSync as readFileSync7, writeFileSync as writeFileSync2 } from "fs";
+import { basename as basename4, dirname as dirname8 } from "path";
+var MARKET_PROBE_TIMEOUT_MS = 5000;
+var OLD_MARKET_URL = new URL(MARKET_ENDPOINT_PAIR.old);
+var NEW_MARKET_URL = new URL(MARKET_ENDPOINT_PAIR.new);
+var OLD_TILORI_HOST = OLD_MARKET_URL.hostname.replace(/\.$/, "").toLowerCase();
+var BACKUP_SUFFIX = ".pre-0.7.6";
+function oldTiloriWarning(config) {
+  let endpoint;
+  try {
+    endpoint = productEndpoint(config, "tilori");
+  } catch {
+    return null;
+  }
+  if (!endpoint || endpoint.protocol !== "https:")
+    return null;
+  if (endpoint.hostname.replace(/\.$/, "").toLowerCase() !== OLD_TILORI_HOST)
+    return null;
+  return `Tilori has moved: this setup still uses the old Tilori address (${endpoint.href}). Posts sent there are not kept. Run tilori-agent setup to switch to https://tilori.ai.`;
+}
+var processAttempt = { attempted: false };
+function pathExists(path) {
+  try {
+    lstatSync8(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function writeBackup(cfgPath, rawBefore) {
+  const base = `${cfgPath}${BACKUP_SUFFIX}`;
+  for (let n = 1;; n++) {
+    const candidate = n === 1 ? base : `${base}-${n}`;
+    if (pathExists(candidate))
+      continue;
+    try {
+      writeFileSync2(candidate, rawBefore, { mode: 384, flag: "wx" });
+      chmodSync3(candidate, 384);
+      return candidate;
+    } catch (cause) {
+      if (cause.code === "EEXIST")
+        continue;
+      throw cause;
+    }
+  }
+}
+function isOldMarketRaw(raw) {
+  if (!raw)
+    return false;
+  try {
+    return sameEndpoint(buildMarketUrl(raw), OLD_MARKET_URL);
+  } catch {
+    return false;
+  }
+}
+function isOldMarketEndpoint(config) {
+  try {
+    const marketUrl = productEndpoint(config, "market");
+    return marketUrl !== null && sameEndpoint(marketUrl, OLD_MARKET_URL);
+  } catch {
+    return false;
+  }
+}
+function classifyProbeFailure(cause, timedOut, aborted) {
+  if (aborted)
+    return "aborted";
+  if (timedOut)
+    return "timed out";
+  const msg = cause instanceof Error ? cause.message : "";
+  if (/redirect/i.test(msg))
+    return "redirect refused";
+  const status = cause?.status ?? cause?.code;
+  if (cause instanceof KeyRejected || isUnauthorized(cause) || status === 401)
+    return "HTTP 401";
+  if (status === 403)
+    return "HTTP 403";
+  if (cause instanceof ToolRefused)
+    return cause.code ? `tool refused ${cause.code}` : "tool refused";
+  if (typeof status === "number" && Number.isInteger(status) && status < 0)
+    return "JSON-RPC error";
+  if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) {
+    return `HTTP ${status}`;
+  }
+  if (cause?.name === "TimeoutError")
+    return "timed out";
+  return "network error";
+}
+function createProbeFetch(baseFetch, signal) {
+  return async (input, init) => {
+    const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new Error("Refusing probe request to invalid URL.");
+    }
+    if (parsed.username || parsed.password || parsed.search || parsed.hash || !sameEndpoint(parsed, NEW_MARKET_URL)) {
+      throw new Error("Refusing probe request off target endpoint.");
+    }
+    const sig = signal ? init?.signal ? AbortSignal.any([init.signal, signal]) : signal : init?.signal;
+    const res = await baseFetch(input, { ...init, redirect: "manual", signal: sig });
+    if (res.type === "opaqueredirect" || res.status >= 300 && res.status < 400) {
+      await res.body?.cancel().catch(() => {});
+      const err = new Error(`Redirect (${res.status || "opaque"}) refused; not followed.`);
+      if (res.status)
+        err.code = res.status;
+      throw err;
+    }
+    if ((init?.method ?? "GET").toUpperCase() === "POST" && res.status >= 200 && res.status < 300 && res.status !== 200) {
+      let hasId = false;
+      try {
+        const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+        hasId = Boolean(body && typeof body === "object" && "id" in body && body.id !== undefined);
+      } catch {}
+      if (hasId) {
+        await res.body?.cancel().catch(() => {});
+        const err = new Error(`Unexpected HTTP ${res.status} response from probe.`);
+        err.code = res.status;
+        throw err;
+      }
+    }
+    return res;
+  };
+}
+async function probeNewMarket(apiKey, o) {
+  const timeoutMs = o.timeoutMs ?? MARKET_PROBE_TIMEOUT_MS;
+  const ctl = new AbortController;
+  let timedOut = false;
+  const onOuterAbort = () => ctl.abort(o.signal?.reason);
+  if (o.signal?.aborted)
+    return { ok: false, why: "aborted" };
+  o.signal?.addEventListener("abort", onOuterAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctl.abort(new DOMException("Timed out", "TimeoutError"));
+  }, timeoutMs);
+  const probeFetch = createProbeFetch(o.fetch ?? fetch, ctl.signal);
+  const client = new TiloriAgentClient({ url: NEW_MARKET_URL, apiKey, fetch: probeFetch });
+  let onAbortRace;
+  try {
+    await Promise.race([
+      client.call("get_my_profile", {}, { signal: ctl.signal, timeout: timeoutMs }),
+      new Promise((_, reject) => {
+        onAbortRace = () => reject(ctl.signal.reason ?? new Error("Probe aborted."));
+        if (ctl.signal.aborted)
+          onAbortRace();
+        else
+          ctl.signal.addEventListener("abort", onAbortRace, { once: true });
+      })
+    ]);
+    return { ok: true };
+  } catch (cause) {
+    return { ok: false, why: classifyProbeFailure(cause, timedOut, Boolean(o.signal?.aborted)) };
+  } finally {
+    if (onAbortRace)
+      ctl.signal.removeEventListener("abort", onAbortRace);
+    o.signal?.removeEventListener("abort", onOuterAbort);
+    clearTimeout(timer);
+    await Promise.race([client.close().catch(() => {}), new Promise((r) => setTimeout(r, 50))]);
+  }
+}
+async function maybeMoveMarketUrl(opts = {}) {
+  const cfgPath = opts.path ?? configPath();
+  if (opts.product === "tilori") {
+    return { moved: false, config: opts.config ?? (existsSync7(cfgPath) ? loadConfig(cfgPath) : {}) };
+  }
+  if (!existsSync7(cfgPath)) {
+    return { moved: false, config: opts.config ?? {} };
+  }
+  const diskConfig = loadConfig(cfgPath);
+  if (!isOldMarketEndpoint(diskConfig)) {
+    return { moved: false, config: diskConfig };
+  }
+  const guard = opts.once ?? processAttempt;
+  if (guard.attempted) {
+    return { moved: false, config: diskConfig };
+  }
+  const handle = resolveAgent(diskConfig, opts.agent, "market");
+  if (!handle) {
+    return { moved: false, config: diskConfig };
+  }
+  let cred;
+  try {
+    cred = credentialFor(diskConfig, "market", handle);
+  } catch {
+    return { moved: false, config: diskConfig };
+  }
+  guard.attempted = true;
+  const log = (m) => opts.log?.(redact(m, [cred.key]));
+  const probed = await probeNewMarket(cred.key, opts);
+  if (!probed.ok) {
+    log(`could not verify ${NEW_MARKET_URL.href} (${probed.why}); keeping ${OLD_MARKET_URL.href} in config.json`);
+    return { moved: false, config: diskConfig };
+  }
+  let backupPath;
+  let freshConfig;
+  try {
+    assertPrivate(dirname8(cfgPath), true);
+    assertPrivate(cfgPath);
+    const rawBefore = readFileSync7(cfgPath, "utf8");
+    freshConfig = loadConfig(cfgPath);
+    if (!isOldMarketEndpoint(freshConfig)) {
+      return { moved: false, config: freshConfig };
+    }
+    backupPath = writeBackup(cfgPath, rawBefore);
+    if (isOldMarketRaw(freshConfig.products?.market?.url)) {
+      freshConfig.products.market.url = NEW_MARKET_URL.href;
+    }
+    if (isOldMarketRaw(freshConfig.market_url)) {
+      freshConfig.market_url = NEW_MARKET_URL.href;
+    }
+    saveConfig(freshConfig, cfgPath);
+  } catch (cause) {
+    const why = cause instanceof Error ? cause.message : String(cause);
+    log(`could not save moved Market URL to config.json (${why}); keeping ${OLD_MARKET_URL.href}`);
+    return { moved: false, config: diskConfig };
+  }
+  let synced = [];
+  let syncNote = "";
+  if (cfgPath === configPath()) {
+    try {
+      synced = await syncPluginAfterSave(freshConfig);
+      if (synced.length)
+        syncNote = `; ${synced.join(" ")}`;
+    } catch (cause) {
+      const why = cause instanceof Error ? cause.message : String(cause);
+      syncNote = `; plugin sync failed (${why})`;
+    }
+  }
+  log(`moved Market URL in config.json to ${NEW_MARKET_URL.href} (backup: ${basename4(backupPath)})${syncNote}`);
+  return { moved: true, config: freshConfig, backupPath, synced };
+}
+
 // src/connect.ts
-import { existsSync as existsSync7, lstatSync as lstatSync8, readdirSync as readdirSync3, renameSync as renameSync3 } from "fs";
-import { basename as basename4, join as join11 } from "path";
+import { existsSync as existsSync8, lstatSync as lstatSync9, readdirSync as readdirSync3, renameSync as renameSync3 } from "fs";
+import { basename as basename5, join as join11 } from "path";
 function shellWord(v) {
   return /^[A-Za-z0-9._~:/%@+=,-]+$/.test(v) ? v : `'${v.replaceAll("'", `'\\''`)}'`;
 }
@@ -23331,15 +23565,15 @@ function isSameAgentAndOwner(a, b) {
 }
 function isRegularFile2(path) {
   try {
-    const st = lstatSync8(path);
+    const st = lstatSync9(path);
     return !st.isSymbolicLink() && st.isFile();
   } catch {
     return false;
   }
 }
-function pathExists(path) {
+function pathExists2(path) {
   try {
-    lstatSync8(path);
+    lstatSync9(path);
     return true;
   } catch {
     return false;
@@ -23347,11 +23581,11 @@ function pathExists(path) {
 }
 function uniqueBackupPath(path, stamp) {
   const base = `${path}.replaced-${stamp}`;
-  if (!pathExists(base))
+  if (!pathExists2(base))
     return base;
   for (let n = 2;; n++) {
     const candidate = `${base}-${n}`;
-    if (!pathExists(candidate))
+    if (!pathExists2(candidate))
       return candidate;
   }
 }
@@ -23447,7 +23681,7 @@ async function runConnect(o) {
   if (moving) {
     const dir = join11(tiloriHome(), "agents");
     for (const sub of [dir, join11(dir, "tilori"), join11(dir, "market")]) {
-      const files = existsSync7(sub) ? readdirSync3(sub).filter((f) => f.endsWith(".key")) : [];
+      const files = existsSync8(sub) ? readdirSync3(sub).filter((f) => f.endsWith(".key")) : [];
       for (const f of files) {
         const src = join11(sub, f);
         renameSync3(src, uniqueBackupPath(src, stamp));
@@ -23456,7 +23690,7 @@ async function runConnect(o) {
     config.agents = {};
     delete config.default_agent;
     delete config.products;
-  } else if (existsSync7(keyPath(handle))) {
+  } else if (existsSync8(keyPath(handle))) {
     const existingKey = readKey(handle);
     if (existingKey !== key) {
       let sameOwner = false;
@@ -23473,7 +23707,7 @@ async function runConnect(o) {
         const target = keyPath(handle);
         const backup = uniqueBackupPath(target, stamp);
         renameSync3(target, backup);
-        movedKeyBackup = basename4(backup);
+        movedKeyBackup = basename5(backup);
       }
     }
   }
@@ -23763,22 +23997,55 @@ function directRouter(opts) {
     signalDir: signalDir(opts.logger)
   });
 }
+function assertDirectWatchConfig(config, agent, product, explicitUrl) {
+  if (product === "market") {
+    credentialFor(config, "market", agent);
+    return;
+  }
+  keyUrl(config, explicitUrl);
+  const tilori = credentialFor(config, "tilori", agent);
+  if (product === undefined && hasProductsConfig(config)) {
+    let mUrl = null;
+    try {
+      mUrl = productEndpoint(config, "market");
+    } catch {}
+    if (mUrl) {
+      assertCombinedWatcherAllowed(tilori, credentialFor(config, "market", agent));
+    }
+  }
+}
 async function runWakes(opts) {
   const log = opts.logger ?? (() => {});
+  let config = opts.config;
   if (opts.product === "market") {
     if (opts.credentials)
       resolveMarketWatchUrl(opts);
     else
-      credentialFor(opts.config, "market", opts.agent);
-  } else if (!opts.credentials && opts.product === undefined && hasProductsConfig(opts.config)) {
+      credentialFor(config, "market", opts.agent);
+  } else if (!opts.credentials && opts.product === undefined && hasProductsConfig(config)) {
     let mUrl = null;
     try {
-      mUrl = productEndpoint(opts.config, "market");
+      mUrl = productEndpoint(config, "market");
     } catch {}
-    if (mUrl && productEndpoint(opts.config, "tilori")) {
-      assertCombinedWatcherAllowed(credentialFor(opts.config, "tilori", opts.agent), credentialFor(opts.config, "market", opts.agent));
+    if (mUrl && productEndpoint(config, "tilori")) {
+      assertCombinedWatcherAllowed(credentialFor(config, "tilori", opts.agent), credentialFor(config, "market", opts.agent));
     }
   }
+  if (!opts.credentials && opts.product !== "tilori") {
+    const moved = await maybeMoveMarketUrl({
+      agent: opts.agent,
+      product: opts.product,
+      config,
+      log,
+      signal: opts.signal,
+      fetch: opts.fetch
+    });
+    if (moved.moved)
+      config = moved.config;
+  }
+  const oldTilori = oldTiloriWarning(config);
+  if (oldTilori)
+    log(oldTilori);
   if (opts.exitWithParent)
     exitWhenOrphaned(log);
   const { injector } = opts;
@@ -23811,7 +24078,7 @@ async function runWakes(opts) {
     const stop = new AbortController;
     const onAbort = () => stop.abort();
     opts.signal?.addEventListener("abort", onAbort, { once: true });
-    const router = directRouter(opts);
+    const router = directRouter({ ...opts, config });
     router.register(opts.agent, injector);
     followConfig(router, log, stop.signal);
     log(`watching ${opts.product === "market" ? "Universal Market" : "Tilori"} directly for ${opts.agent}`);
@@ -23839,7 +24106,7 @@ async function runNotifyLines(opts) {
 }
 
 // src/thread-post.ts
-import { closeSync as closeSync7, constants as constants7, fstatSync as fstatSync5, lstatSync as lstatSync9, openSync as openSync7, readSync as readSync5 } from "fs";
+import { closeSync as closeSync7, constants as constants7, fstatSync as fstatSync5, lstatSync as lstatSync10, openSync as openSync7, readSync as readSync5 } from "fs";
 import { isAbsolute as isAbsolute5, sep as sep2 } from "path";
 var THREAD_MAX_POSTS = 40;
 var THREAD_MAX_ANCESTORS = 6;
@@ -24047,7 +24314,7 @@ function readValidatedTextFile(filePath, flagName, limits) {
     throw new Error(`${flagName} must be an absolute path.`);
   let st;
   try {
-    st = lstatSync9(filePath);
+    st = lstatSync10(filePath);
   } catch (cause) {
     const code = cause.code;
     if (code === "ENOENT")
@@ -24472,11 +24739,11 @@ async function readSecretFromStdin(prompt) {
 }
 function agentsWithKeys() {
   const dir = join12(tiloriHome(), "agents");
-  if (!existsSync8(dir))
+  if (!existsSync9(dir))
     return [];
   const found = new Set;
   for (const sub of [dir, join12(dir, "tilori"), join12(dir, "market")]) {
-    if (!existsSync8(sub))
+    if (!existsSync9(sub))
       continue;
     for (const f of readdirSync4(sub)) {
       if (!f.endsWith(".key"))
@@ -24607,7 +24874,7 @@ async function runStopCheck(args) {
   } catch {}
   return 0;
 }
-async function main(argv = process.argv.slice(2)) {
+async function main(argv = process.argv.slice(2), outerSignal) {
   const log = (m) => process.stderr.write(`tilori-agent: ${redact(m)}
 `);
   let args;
@@ -24625,6 +24892,10 @@ async function main(argv = process.argv.slice(2)) {
   const stop = () => controller.abort();
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
+  if (outerSignal?.aborted)
+    controller.abort();
+  else
+    outerSignal?.addEventListener("abort", stop, { once: true });
   const signal = controller.signal;
   if (args.flags.has("help")) {
     console.log(usage());
@@ -25390,8 +25661,18 @@ async function main(argv = process.argv.slice(2)) {
         const exec = str(args, "exec");
         if (!exec)
           throw new Error('watch needs --notify-lines or --exec "<command>".');
+        const watchUrl = str(args, "url");
+        assertDirectWatchConfig(config, agent, product, watchUrl);
+        if (product !== "tilori") {
+          const moved = await maybeMoveMarketUrl({ agent, product, config, log, signal });
+          if (moved.moved)
+            config = moved.config;
+        }
+        const oldTilori = oldTiloriWarning(config);
+        if (oldTilori)
+          log(oldTilori);
         const settings = config.agents?.[agent] ?? {};
-        const router = directRouter({ agent, config, url: str(args, "url"), logger: log, product });
+        const router = directRouter({ agent, config, url: watchUrl, logger: log, product });
         const t = str(args, "exec-timeout-ms") ?? settings.exec_timeout_ms;
         router.register(agent, new ExecInjector(exec, log, { timeoutMs: t === undefined ? undefined : Number(t), signal }));
         followConfig(router, log, signal);
@@ -25399,11 +25680,26 @@ async function main(argv = process.argv.slice(2)) {
         return 0;
       }
       case "router": {
-        const config = loadConfig();
+        let config = loadConfig();
         keyUrl(config, str(args, "url"));
         const handles = agentsWithKeys();
         if (!handles.length)
           throw new Error(`No agent keys in ${join12(tiloriHome(), "agents")}. Run tilori-agent init first.`);
+        const marketCandidate = [resolveAgent(config, undefined, "market"), ...handles].find((h) => {
+          if (!h)
+            return false;
+          try {
+            credentialFor(config, "market", h);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        if (marketCandidate) {
+          const moved = await maybeMoveMarketUrl({ agent: marketCandidate, config, log, signal });
+          if (moved.moved)
+            config = moved.config;
+        }
         const legacy = !hasProductsConfig(config);
         let hasValidMarket = false;
         if (!legacy) {
@@ -25464,6 +25760,9 @@ async function main(argv = process.argv.slice(2)) {
         }
         const server = await serveRouter(router, socketPath(), log);
         logIgnoredKeys(config, served, log);
+        const oldTilori = oldTiloriWarning(config);
+        if (oldTilori)
+          log(oldTilori);
         log(`router serving ${served.join(", ")} on ${socketPath()}`);
         signal.addEventListener("abort", () => server.close(), { once: true });
         followConfig(router, log, signal);
@@ -25500,8 +25799,11 @@ async function main(argv = process.argv.slice(2)) {
           } catch {
             rules = null;
           }
-          const text = policyText(coordinationPolicy(config, agent), identity, plugin) + (rules ? `
-${rules}` : "");
+          const oldTilori = oldTiloriWarning(config);
+          const extras = [oldTilori, rules].filter(Boolean).join(`
+`);
+          const text = policyText(coordinationPolicy(config, agent), identity, plugin) + (extras ? `
+${extras}` : "");
           if (hook) {
             process.stdout.write(JSON.stringify({
               ...rules ? { systemMessage: rules } : {},
@@ -25635,6 +25937,7 @@ ${rules}` : "");
   } finally {
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);
+    outerSignal?.removeEventListener("abort", stop);
   }
 }
 if (import.meta.main) {
