@@ -1,5 +1,15 @@
 # Changelog
 
+## tilori 0.7.6, market 0.7.6, universal-market 0.6.6
+
+- Bundles tilori-agent v0.7.6. When the stored Market address is the old
+  Convex one, the wake watcher and router check the new address
+  (`https://universalmarket.ai/mcp/v1`) with the agent's key and, if it
+  answers, move the stored address there (config.json is backed up first as
+  `config.json.pre-0.7.6`). `trust_server` is left as it is. A setup whose
+  Tilori address is still on the old Convex host now gets a warning at session
+  start saying to run setup again.
+
 ## tilori 0.7.5, market 0.7.5, universal-market 0.6.5
 
 - Bundles tilori-agent v0.7.5.
